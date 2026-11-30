@@ -576,3 +576,233 @@ interface StudioPersistenceDao {
   @Query("DELETE FROM side_mode_records WHERE projectId = :projectId")
   suspend fun deleteSideModeRecord(projectId: String)
 }
+
+/**
+ * Room v7 entity storing linked official/custom Pokémon sprites, sprite sheets, 3D model references,
+ * and SAF-imported user sheets along with optional sprite-sheet slicer metadata.
+ */
+@Entity(tableName = "linked_asset_references")
+data class LinkedAssetReferenceEntity(
+  @PrimaryKey val id: String,
+  val projectId: String,
+  val dexNumber: Int,
+  val displayName: String,
+  /** One of: SPRITE_2D, SPRITE_SHEET, MODEL_3D, ARTWORK */
+  val assetType: String,
+  /**
+   * One of: POKEAPI_OFFICIAL, SPRITERS_RESOURCE_OFFICIAL, SPRITERS_RESOURCE_CUSTOM,
+   * MODELS_RESOURCE_OFFICIAL, MODELS_RESOURCE_CUSTOM, USER_SAF
+   */
+  val source: String,
+  val urlOrUri: String,
+  val sourcePageUrl: String = "",
+  val eraTag: String = "",
+  val variantTag: String = "",
+  val gridW: Int = 32,
+  val gridH: Int = 32,
+  val offsetX: Int = 0,
+  val offsetY: Int = 0,
+  val paddingX: Int = 0,
+  val paddingY: Int = 0,
+  val sliceCol: Int = 0,
+  val sliceRow: Int = 0,
+  val notes: String = "",
+  val updatedAtEpochMs: Long = System.currentTimeMillis(),
+)
+
+@Dao
+interface LinkedAssetDao {
+  @Query("SELECT * FROM linked_asset_references WHERE projectId = :projectId ORDER BY updatedAtEpochMs DESC")
+  fun observeLinkedAssetsForProject(projectId: String): Flow<List<LinkedAssetReferenceEntity>>
+
+  @Query("SELECT * FROM linked_asset_references ORDER BY updatedAtEpochMs DESC")
+  fun observeAllLinkedAssets(): Flow<List<LinkedAssetReferenceEntity>>
+
+  @Query("SELECT * FROM linked_asset_references WHERE projectId = :projectId ORDER BY updatedAtEpochMs DESC")
+  suspend fun getLinkedAssetsForProjectSnapshot(projectId: String): List<LinkedAssetReferenceEntity>
+
+  @Query("SELECT * FROM linked_asset_references WHERE id = :id LIMIT 1")
+  suspend fun getLinkedAssetById(id: String): LinkedAssetReferenceEntity?
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsertLinkedAsset(asset: LinkedAssetReferenceEntity)
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsertLinkedAssets(assets: List<LinkedAssetReferenceEntity>)
+
+  @Query("DELETE FROM linked_asset_references WHERE id = :id")
+  suspend fun deleteLinkedAssetById(id: String)
+
+  @Query("DELETE FROM linked_asset_references WHERE projectId = :projectId")
+  suspend fun deleteLinkedAssetsForProject(projectId: String)
+}
+
+/**
+ * Room v8 entity storing opt-in Add-On Pack definitions for non-Pokémon customs made in the
+ * Pokémon art style (GBC/GBA/DS/3DS/Switch sprites, 3D models, tilesets, or user SAF packs).
+ * Packs are strictly disabled by default on all projects until explicitly enabled per-project.
+ */
+@Entity(tableName = "studio_addon_packs")
+data class StudioAddonPackEntity(
+  @PrimaryKey val packId: String,
+  val name: String,
+  /** Visual style era: GBC, GBA, DS, 3DS, Switch, Multi-Era */
+  val styleEra: String,
+  /** One of: SPRITERS_STYLE_CUSTOMS, MODELS_STYLE_CUSTOMS, USER_SAF_PACK */
+  val sourceCategory: String,
+  val description: String,
+  val assetCount: Int,
+  val isBuiltInCatalog: Boolean,
+  val rootTreeUri: String = "",
+  val manifestJson: String = "[]",
+  val accentHex: String = "#A855F7",
+  val updatedAtEpochMs: Long = System.currentTimeMillis(),
+)
+
+/**
+ * Room v8 per-project opt-in activation table linking a FanGameProject to enabled Add-On Packs.
+ * Absent rows or enabled=false mean the Add-On Pack is strictly isolated from that project.
+ */
+@Entity(
+  tableName = "project_enabled_addons",
+  primaryKeys = ["projectId", "packId"],
+)
+data class ProjectEnabledAddonEntity(
+  val projectId: String,
+  val packId: String,
+  val enabled: Boolean = false,
+  val updatedAtEpochMs: Long = System.currentTimeMillis(),
+)
+
+@Dao
+interface StudioAddonPackDao {
+  @Query("SELECT * FROM studio_addon_packs ORDER BY isBuiltInCatalog ASC, updatedAtEpochMs DESC, name ASC")
+  fun observeAllAddonPacks(): Flow<List<StudioAddonPackEntity>>
+
+  @Query("SELECT * FROM studio_addon_packs ORDER BY isBuiltInCatalog ASC, updatedAtEpochMs DESC, name ASC")
+  suspend fun getAllAddonPacksSnapshot(): List<StudioAddonPackEntity>
+
+  @Query("SELECT * FROM studio_addon_packs WHERE packId = :packId LIMIT 1")
+  suspend fun getAddonPackById(packId: String): StudioAddonPackEntity?
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsertAddonPack(pack: StudioAddonPackEntity)
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsertAddonPacks(packs: List<StudioAddonPackEntity>)
+
+  @Query("DELETE FROM studio_addon_packs WHERE packId = :packId AND isBuiltInCatalog = 0")
+  suspend fun deleteCustomAddonPack(packId: String)
+
+  @Query("SELECT * FROM project_enabled_addons WHERE projectId = :projectId AND enabled = 1 ORDER BY packId ASC")
+  fun observeEnabledAddonsForProject(projectId: String): Flow<List<ProjectEnabledAddonEntity>>
+
+  @Query("SELECT * FROM project_enabled_addons WHERE projectId = :projectId AND enabled = 1 ORDER BY packId ASC")
+  suspend fun getEnabledAddonsForProjectSnapshot(projectId: String): List<ProjectEnabledAddonEntity>
+
+  @Query("SELECT * FROM project_enabled_addons WHERE projectId = :projectId")
+  suspend fun getAllAddonBindingsForProjectSnapshot(projectId: String): List<ProjectEnabledAddonEntity>
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsertProjectEnabledAddon(binding: ProjectEnabledAddonEntity)
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsertProjectEnabledAddons(bindings: List<ProjectEnabledAddonEntity>)
+
+  @Query("DELETE FROM project_enabled_addons WHERE projectId = :projectId")
+  suspend fun deleteProjectEnabledAddons(projectId: String)
+
+  @Query("DELETE FROM project_enabled_addons WHERE packId = :packId")
+  suspend fun deleteBindingsForPack(packId: String)
+}
+
+/**
+ * Room v9 entity storing custom/SAF-imported or linked audio track references for a project
+ * (official links, fan remixes, local SAF .mp3/.ogg/.wav/.m4a files, or opt-in Add-On music tracks).
+ */
+@Entity(tableName = "linked_audio_tracks")
+data class LinkedAudioTrackEntity(
+  @PrimaryKey val trackId: String,
+  val projectId: String = "",
+  val title: String,
+  /** Era tag: Gen I .. Gen IX, Spin-Off, Anime, Fan Remix, Local SAF, Add-On Music */
+  val eraTag: String,
+  /** Context category token (e.g. TITLE, TOWN_LAB, ROUTE_OVERWORLD, WILD_BATTLE, CHAMPION) */
+  val contextTag: String,
+  /** Source category token: OFFICIAL_MAINLINE, OFFICIAL_SPINOFF, FAN_REMIX, USER_SAF_AUDIO, ADDON_MUSIC_PACK */
+  val sourceCategory: String,
+  val streamUrlOrUri: String = "",
+  val sourcePageUrl: String = "",
+  val fallbackDspThemeId: String = "prism_title",
+  /** Non-blank ONLY when belonging to an opt-in Non-Pokémon Music Add-On Pack. */
+  val addonPackId: String = "",
+  val bpm: Int = 128,
+  val accentHex: String = "#00F5D4",
+  val notes: String = "",
+  val updatedAtEpochMs: Long = System.currentTimeMillis(),
+)
+
+/**
+ * Room v9 entity persisting per-project audio track assignments to any of the 22 regions
+ * (`region:<regionId>`) or 6 battle contexts (`battle:wild`, `battle:trainer`, `battle:rival`,
+ * `battle:gym`, `battle:villain`, `battle:champion`).
+ */
+@Entity(
+  tableName = "project_audio_assignments",
+  primaryKeys = ["projectId", "slotKey"],
+)
+data class ProjectAudioAssignmentEntity(
+  val projectId: String,
+  val slotKey: String,
+  val trackId: String,
+  val trackTitle: String,
+  /** Either LINKED_OFFICIAL_CUSTOM or DSP_OMNI_HARDWARE */
+  val preferredEngineMode: String = "LINKED_OFFICIAL_CUSTOM",
+  val fallbackDspThemeId: String = "prism_title",
+  val updatedAtEpochMs: Long = System.currentTimeMillis(),
+)
+
+@Dao
+interface LinkedAudioDao {
+  @Query("SELECT * FROM linked_audio_tracks ORDER BY updatedAtEpochMs DESC, title ASC")
+  fun observeAllCustomAudioTracks(): Flow<List<LinkedAudioTrackEntity>>
+
+  @Query("SELECT * FROM linked_audio_tracks WHERE projectId = :projectId OR projectId = '' ORDER BY updatedAtEpochMs DESC, title ASC")
+  suspend fun getCustomAudioTracksForProjectSnapshot(projectId: String): List<LinkedAudioTrackEntity>
+
+  @Query("SELECT * FROM linked_audio_tracks WHERE trackId = :trackId LIMIT 1")
+  suspend fun getAudioTrackById(trackId: String): LinkedAudioTrackEntity?
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsertAudioTrack(track: LinkedAudioTrackEntity)
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsertAudioTracks(tracks: List<LinkedAudioTrackEntity>)
+
+  @Query("DELETE FROM linked_audio_tracks WHERE trackId = :trackId")
+  suspend fun deleteAudioTrackById(trackId: String)
+
+  @Query("DELETE FROM linked_audio_tracks WHERE projectId = :projectId")
+  suspend fun deleteAudioTracksForProject(projectId: String)
+
+  @Query("SELECT * FROM project_audio_assignments WHERE projectId = :projectId ORDER BY slotKey ASC")
+  fun observeAssignmentsForProject(projectId: String): Flow<List<ProjectAudioAssignmentEntity>>
+
+  @Query("SELECT * FROM project_audio_assignments WHERE projectId = :projectId ORDER BY slotKey ASC")
+  suspend fun getAssignmentsForProjectSnapshot(projectId: String): List<ProjectAudioAssignmentEntity>
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsertAssignment(assignment: ProjectAudioAssignmentEntity)
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsertAssignments(assignments: List<ProjectAudioAssignmentEntity>)
+
+  @Query("DELETE FROM project_audio_assignments WHERE projectId = :projectId AND slotKey = :slotKey")
+  suspend fun deleteAssignment(projectId: String, slotKey: String)
+
+  @Query("DELETE FROM project_audio_assignments WHERE projectId = :projectId")
+  suspend fun deleteAssignmentsForProject(projectId: String)
+}
+
+
+

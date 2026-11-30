@@ -18,11 +18,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Brush
+import androidx.compose.material.icons.filled.Collections
+import androidx.compose.material.icons.filled.Compare
+import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Button
@@ -45,8 +50,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -57,11 +67,18 @@ import com.example.data.model.CharacterMixMode
 import com.example.data.model.ConsoleFusionConfig
 import com.example.data.model.ExtraVisualAudioSettings
 import com.example.data.model.MasterDisciplineMode
+import com.example.engine.LinkedAssetCatalogEntry
+import com.example.engine.LinkedAssetType
+import com.example.engine.LinkedPokemonAssetCatalog
+import com.example.engine.LinkedPokemonAudioCatalog
+import com.example.engine.PokemonCryPlaybackMode
+import com.example.engine.PokemonSpriteEra
 import com.example.engine.TrainerAppearanceConfig
 import com.example.engine.TrainerCatalogAndRigEngine
 import com.example.engine.TrainerCharacterSpec
 import com.example.engine.TrainerPose
 import com.example.ui.HardwareRegistryUiState
+import com.example.ui.ViewportCompareMode
 import com.example.ui.shaders.omniDisplayPostEffect
 import com.example.ui.theme.CyberCyan
 import com.example.ui.theme.ElectricCrimson
@@ -111,6 +128,16 @@ fun OmniConsoleFusionViewport(
   onEditHeroInSpriteEditor: () -> Unit = {},
   onToggleUseCustomPlayerAvatar: () -> Unit = {},
   onSaveCustomTrainer: (TrainerCharacterSpec) -> Unit = {},
+  compareMode: ViewportCompareMode = ViewportCompareMode.PROCEDURAL_ONLY,
+  linkedReferenceEntry: LinkedAssetCatalogEntry? = null,
+  linkedReferenceBitmap: Bitmap? = null,
+  splitOverlayFraction: Float = 0.50f,
+  onSelectCompareMode: (ViewportCompareMode) -> Unit = {},
+  onUpdateSplitOverlay: (Float) -> Unit = {},
+  onOpenLinkedAssetBrowser: () -> Unit = {},
+  onOpenSpriteSheetSlicer: () -> Unit = {},
+  cryPlaybackMode: PokemonCryPlaybackMode = PokemonCryPlaybackMode.PROCEDURAL_DSP,
+  onSelectCryPlaybackMode: (PokemonCryPlaybackMode) -> Unit = {},
 ) {
   val visuals = hardwareState.convergedVisuals
   val audio = hardwareState.convergedAudio
@@ -193,7 +220,45 @@ fun OmniConsoleFusionViewport(
           ) {
             Icon(Icons.Default.VolumeUp, contentDescription = "Play Pokémon Cry", modifier = Modifier.size(16.dp), tint = CyberCyan)
             Spacer(modifier = Modifier.width(4.dp))
-            Text("Cry", color = CyberCyan)
+            Text("Cry (${cryPlaybackMode.shortLabel})", color = CyberCyan)
+          }
+        }
+
+        // Compact Cry A/B Compare Row (Official Latest / Official Legacy / Omni-DSP)
+        if (!inspectTrainerMode) {
+          val primaryCrySpec = remember(primaryPokemon.dexNumber) {
+            LinkedPokemonAudioCatalog.resolveOfficialCryUrls(primaryPokemon.dexNumber)
+          }
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text("Cry A/B:", style = MaterialTheme.typography.labelSmall, color = StudioTextSecondary)
+            PokemonCryPlaybackMode.entries.forEach { mode ->
+              val legacyDisabled = mode == PokemonCryPlaybackMode.OFFICIAL_LEGACY && !primaryCrySpec.hasLegacyCry
+              FilterChip(
+                selected = cryPlaybackMode == mode,
+                enabled = !legacyDisabled,
+                onClick = {
+                  onSelectCryPlaybackMode(mode)
+                  onPlayCry()
+                },
+                label = {
+                  Text(
+                    text = if (legacyDisabled) "Legacy (Gen I–V)" else mode.label,
+                    style = MaterialTheme.typography.labelSmall,
+                  )
+                },
+                colors = FilterChipDefaults.filterChipColors(
+                  selectedContainerColor = SgbEmerald.copy(alpha = 0.24f),
+                  selectedLabelColor = SgbEmerald,
+                ),
+                modifier = Modifier.testTag("viewport_cry_ab_${mode.token.lowercase()}"),
+              )
+            }
           }
         }
 
@@ -224,6 +289,57 @@ fun OmniConsoleFusionViewport(
             ),
             modifier = Modifier.testTag("viewport_mode_trainer_chip"),
           )
+        }
+
+        // Compare Mode Bar + Linked Asset Browser & Sprite Sheet Slicer triggers (Creature Stage)
+        val effectiveLinkedEntry = remember(linkedReferenceEntry, primaryPokemon.dexNumber, primaryPokemon.name, config.pixelTo3dBlend) {
+          linkedReferenceEntry ?: LinkedPokemonAssetCatalog.buildOfficialSpeciesEntry(
+            dexNumber = primaryPokemon.dexNumber,
+            speciesName = primaryPokemon.name,
+            era = if (config.pixelTo3dBlend >= 0.55f) PokemonSpriteEra.HOME_3D else PokemonSpriteEra.GEN5_BW,
+          )
+        }
+        if (!inspectTrainerMode) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            ViewportCompareMode.entries.forEach { mode ->
+              val selected = compareMode == mode
+              FilterChip(
+                selected = selected,
+                onClick = { onSelectCompareMode(mode) },
+                leadingIcon = if (mode != ViewportCompareMode.PROCEDURAL_ONLY) {
+                  { Icon(Icons.Default.Compare, contentDescription = null, modifier = Modifier.size(14.dp)) }
+                } else null,
+                label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) },
+                colors = FilterChipDefaults.filterChipColors(
+                  selectedContainerColor = CyberCyan.copy(alpha = 0.22f),
+                  selectedLabelColor = CyberCyan,
+                ),
+                modifier = Modifier.testTag("viewport_compare_${mode.name.lowercase()}"),
+              )
+            }
+            OutlinedButton(
+              onClick = onOpenLinkedAssetBrowser,
+              modifier = Modifier.testTag("viewport_browse_linked_assets_button"),
+            ) {
+              Icon(Icons.Default.Collections, contentDescription = null, modifier = Modifier.size(15.dp), tint = SuperFxGold)
+              Spacer(modifier = Modifier.width(4.dp))
+              Text("Linked Assets", style = MaterialTheme.typography.labelSmall, color = SuperFxGold)
+            }
+            OutlinedButton(
+              onClick = onOpenSpriteSheetSlicer,
+              modifier = Modifier.testTag("viewport_open_slicer_button"),
+            ) {
+              Icon(Icons.Default.GridOn, contentDescription = null, modifier = Modifier.size(15.dp), tint = SgbEmerald)
+              Spacer(modifier = Modifier.width(4.dp))
+              Text("Slicer", style = MaterialTheme.typography.labelSmall, color = SgbEmerald)
+            }
+          }
         }
 
         // Unified AGSL Stage with Shared MultiHardwareBattleStageBackdrop
@@ -276,17 +392,170 @@ fun OmniConsoleFusionViewport(
                   .padding(10.dp),
               )
             } else {
-              PokemonCharacterRenderer(
-                pokemon = primaryPokemon,
-                style = derivedStyle,
-                pixelTo3dBlend = config.pixelTo3dBlend,
-                extrusionDepth = visuals.voxelDepth,
-                size = 186.dp,
-                mixMode = hardwareState.characterMixMode,
-                visuals = visuals,
-                customSpriteBitmap = activeBitmapForStage,
-                modifier = Modifier.align(Alignment.Center),
-              )
+              val renderLinkedVisual: @Composable (Modifier) -> Unit = { mod ->
+                if (linkedReferenceBitmap != null) {
+                  val img = remember(linkedReferenceBitmap) { linkedReferenceBitmap.asImageBitmap() }
+                  Image(
+                    bitmap = img,
+                    contentDescription = effectiveLinkedEntry.displayName,
+                    filterQuality = if (effectiveLinkedEntry.isPixelArt) FilterQuality.None else FilterQuality.Medium,
+                    contentScale = ContentScale.Fit,
+                    modifier = mod,
+                  )
+                } else {
+                  LinkedAssetCachedThumbnail(
+                    urlOrUri = effectiveLinkedEntry.imageUrlOrUri,
+                    fallbackDexNumber = effectiveLinkedEntry.dexNumber,
+                    contentDescription = effectiveLinkedEntry.displayName,
+                    isPixelArt = effectiveLinkedEntry.isPixelArt,
+                    is3dModel = effectiveLinkedEntry.assetType == LinkedAssetType.MODEL_3D,
+                    modifier = mod,
+                  )
+                }
+              }
+
+              when (compareMode) {
+                ViewportCompareMode.PROCEDURAL_ONLY -> {
+                  PokemonCharacterRenderer(
+                    pokemon = primaryPokemon,
+                    style = derivedStyle,
+                    pixelTo3dBlend = config.pixelTo3dBlend,
+                    extrusionDepth = visuals.voxelDepth,
+                    size = 186.dp,
+                    mixMode = hardwareState.characterMixMode,
+                    visuals = visuals,
+                    customSpriteBitmap = activeBitmapForStage,
+                    modifier = Modifier.align(Alignment.Center),
+                  )
+                }
+
+                ViewportCompareMode.LINKED_REFERENCE -> {
+                  renderLinkedVisual(
+                    Modifier
+                      .align(Alignment.Center)
+                      .size(186.dp),
+                  )
+                }
+
+                ViewportCompareMode.SIDE_BY_SIDE -> {
+                  Row(
+                    modifier = Modifier
+                      .fillMaxSize()
+                      .padding(horizontal = 8.dp, vertical = 28.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    Box(
+                      modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                      contentAlignment = Alignment.Center,
+                    ) {
+                      PokemonCharacterRenderer(
+                        pokemon = primaryPokemon,
+                        style = derivedStyle,
+                        pixelTo3dBlend = config.pixelTo3dBlend,
+                        extrusionDepth = visuals.voxelDepth,
+                        size = 148.dp,
+                        mixMode = hardwareState.characterMixMode,
+                        visuals = visuals,
+                        customSpriteBitmap = activeBitmapForStage,
+                      )
+                      Text(
+                        text = "PROCEDURAL",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CyberCyan,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                          .align(Alignment.BottomCenter)
+                          .clip(RoundedCornerShape(6.dp))
+                          .background(Color(0xBB070B14))
+                          .padding(horizontal = 6.dp, vertical = 2.dp),
+                      )
+                    }
+                    Box(
+                      modifier = Modifier
+                        .width(1.5.dp)
+                        .fillMaxHeight(0.84f)
+                        .background(CyberCyan.copy(alpha = 0.65f)),
+                    )
+                    Box(
+                      modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                      contentAlignment = Alignment.Center,
+                    ) {
+                      renderLinkedVisual(Modifier.size(148.dp))
+                      Text(
+                        text = effectiveLinkedEntry.eraTag.ifBlank { effectiveLinkedEntry.source.shortBadge }.uppercase(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SuperFxGold,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                          .align(Alignment.BottomCenter)
+                          .clip(RoundedCornerShape(6.dp))
+                          .background(Color(0xBB070B14))
+                          .padding(horizontal = 6.dp, vertical = 2.dp),
+                      )
+                    }
+                  }
+                }
+
+                ViewportCompareMode.SPLIT_OVERLAY -> {
+                  val frac = splitOverlayFraction.coerceIn(0.05f, 0.95f)
+                  // Left slice: Procedural / Active Shader Rig
+                  Box(
+                    modifier = Modifier
+                      .fillMaxSize()
+                      .drawWithContent {
+                        clipRect(right = size.width * frac) {
+                          this@drawWithContent.drawContent()
+                        }
+                      },
+                    contentAlignment = Alignment.Center,
+                  ) {
+                    PokemonCharacterRenderer(
+                      pokemon = primaryPokemon,
+                      style = derivedStyle,
+                      pixelTo3dBlend = config.pixelTo3dBlend,
+                      extrusionDepth = visuals.voxelDepth,
+                      size = 186.dp,
+                      mixMode = hardwareState.characterMixMode,
+                      visuals = visuals,
+                      customSpriteBitmap = activeBitmapForStage,
+                    )
+                  }
+                  // Right slice: Linked Official / Custom Reference
+                  Box(
+                    modifier = Modifier
+                      .fillMaxSize()
+                      .drawWithContent {
+                        clipRect(left = size.width * frac) {
+                          this@drawWithContent.drawContent()
+                        }
+                      },
+                    contentAlignment = Alignment.Center,
+                  ) {
+                    renderLinkedVisual(Modifier.size(186.dp))
+                  }
+                  // Glowing vertical divider line at split fraction
+                  Box(
+                    modifier = Modifier
+                      .fillMaxSize()
+                      .drawWithContent {
+                        drawContent()
+                        val x = size.width * frac
+                        drawLine(
+                          color = SuperFxGold,
+                          start = androidx.compose.ui.geometry.Offset(x, 0f),
+                          end = androidx.compose.ui.geometry.Offset(x, size.height),
+                          strokeWidth = 3f,
+                        )
+                      },
+                  )
+                }
+              }
             }
 
             Box(
@@ -302,7 +571,7 @@ fun OmniConsoleFusionViewport(
                 text = if (inspectTrainerMode) {
                   "${hardwareState.characterMixMode.shortTag} • ${selectedTrainerPose.label.uppercase()}"
                 } else {
-                  hardwareState.characterMixMode.label.uppercase()
+                  "${hardwareState.characterMixMode.shortTag} • ${compareMode.label.uppercase()}"
                 },
                 fontFamily = PressStart2PFamily,
                 style = MaterialTheme.typography.labelSmall,
@@ -310,7 +579,25 @@ fun OmniConsoleFusionViewport(
               )
             }
 
-            if (!inspectTrainerMode && activeBitmapForStage != null) {
+            if (!inspectTrainerMode && compareMode != ViewportCompareMode.PROCEDURAL_ONLY) {
+              Box(
+                modifier = Modifier
+                  .align(Alignment.TopEnd)
+                  .padding(10.dp)
+                  .clip(RoundedCornerShape(8.dp))
+                  .background(Color(0xCC070B14))
+                  .border(1.dp, SuperFxGold.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
+                  .padding(horizontal = 8.dp, vertical = 4.dp),
+              ) {
+                Text(
+                  text = "${effectiveLinkedEntry.source.shortBadge} • ${effectiveLinkedEntry.eraTag.ifBlank { "REF" }}",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = SuperFxGold,
+                  fontWeight = FontWeight.Bold,
+                  maxLines = 1,
+                )
+              }
+            } else if (!inspectTrainerMode && activeBitmapForStage != null) {
               Box(
                 modifier = Modifier
                   .align(Alignment.TopEnd)
@@ -328,6 +615,44 @@ fun OmniConsoleFusionViewport(
                 )
               }
             }
+          }
+        }
+
+        // Interactive Split Divider Slider when SPLIT_OVERLAY is active
+        if (!inspectTrainerMode && compareMode == ViewportCompareMode.SPLIT_OVERLAY) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .clip(RoundedCornerShape(10.dp))
+              .background(StudioDeepNavy)
+              .border(1.dp, SuperFxGold.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+              .padding(horizontal = 10.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Text(
+              text = "Split ${(splitOverlayFraction * 100).toInt()}%",
+              style = MaterialTheme.typography.labelSmall,
+              color = SuperFxGold,
+              fontWeight = FontWeight.Bold,
+            )
+            Slider(
+              value = splitOverlayFraction,
+              onValueChange = onUpdateSplitOverlay,
+              valueRange = 0.05f..0.95f,
+              colors = SliderDefaults.colors(
+                thumbColor = SuperFxGold,
+                activeTrackColor = CyberCyan,
+              ),
+              modifier = Modifier
+                .weight(1f)
+                .testTag("viewport_split_overlay_slider"),
+            )
+            Text(
+              text = "Ref",
+              style = MaterialTheme.typography.labelSmall,
+              color = CyberCyan,
+            )
           }
         }
 

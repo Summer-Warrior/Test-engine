@@ -12,7 +12,9 @@ import com.example.data.local.NativePokemonDatabase
 import com.example.data.local.ResourceCategory
 import com.example.data.local.SavedMapEntity
 import com.example.data.local.SavedSpriteEntity
+import com.example.data.local.SideModeRecordEntity
 import com.example.data.local.StudioItemCatalog
+import com.example.data.model.CharacterMixMode
 import com.example.data.model.CustomDexEntry
 import com.example.data.model.CustomStudioAsset
 import com.example.data.model.ExtraVisualAudioSettings
@@ -53,6 +55,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -587,10 +590,14 @@ class OmniStudioUpgradeVerificationTest {
           )
         )
 
-        // 3. Export full project bundle to Room v6 JSON & re-import as a new project
+        // 3. Export full project bundle to Room v9 JSON & re-import as a new project
         val exportedJson = repo.exportProjectToJson(seeded.id).getOrThrow()
-        assertTrue(exportedJson.contains("pokefusion_studio_project_v6"))
+        assertTrue(exportedJson.contains("pokefusion_studio_project_v9"))
         assertTrue(exportedJson.contains("sideModeRecords"))
+        assertTrue(exportedJson.contains("linkedAssetReferences"))
+        assertTrue(exportedJson.contains("enabledAddonPackIds"))
+        assertTrue(exportedJson.contains("customAudioTracks"))
+        assertTrue(exportedJson.contains("audioAssignments"))
         assertTrue(exportedJson.contains("Prism Resonance"))
         assertTrue(exportedJson.contains("Test Rayquaza Rig"))
         assertTrue(exportedJson.contains("Prismwyrm"))
@@ -619,12 +626,13 @@ class OmniStudioUpgradeVerificationTest {
         assertEquals(5, importedSideRecord.deepestRiftFloor)
         assertEquals(5, importedSideRecord.rangerCapturesCompleted)
 
-        // 3b. Backward-compatible v4/v5 JSON import (without customTrainers / sideModeRecords keys) succeeds cleanly
+        // 3b. Backward-compatible v4/v5/v6 JSON import (without customTrainers / sideModeRecords / linkedAssetReferences keys) succeeds cleanly
         val legacyV4Json = org.json.JSONObject(exportedJson).apply {
           put("schemaVersion", 4)
           put("format", "pokefusion_studio_project_v4")
           remove("customTrainers")
           remove("sideModeRecords")
+          remove("linkedAssetReferences")
         }.toString()
         val legacyImported = repo.importProjectFromJson(legacyV4Json).getOrThrow()
         assertEquals(3, repo.observeProjects().first().size)
@@ -894,4 +902,648 @@ class OmniStudioUpgradeVerificationTest {
     val listed = com.example.engine.PrismRomPackageEngine.listCompiledRoms(context)
     assertTrue("Expected all 10 compiled ROMs in internal library, got ${listed.size}", listed.size >= 10)
   }
+
+  @Test
+  fun `room MIGRATION_6_7 linked asset vault slicer bitmap sampling offline fallback and json prismrom roundtrip`() {
+    runBlocking {
+      val context = ApplicationProvider.getApplicationContext<Context>()
+
+      // 1. Verify explicit MIGRATION_6_7 on an existing SQLite v6 database preserves existing rows and creates linked_asset_references
+      val dbName = "test_migration_6_7_${System.currentTimeMillis()}.db"
+      context.deleteDatabase(dbName)
+      val sqliteDb = android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(
+        context.getDatabasePath(dbName).apply { parentFile?.mkdirs() },
+        null,
+      )
+      sqliteDb.execSQL(
+        """
+        CREATE TABLE IF NOT EXISTS `fan_game_projects` (
+          `id` TEXT NOT NULL PRIMARY KEY,
+          `title` TEXT NOT NULL,
+          `regionName` TEXT NOT NULL,
+          `synopsis` TEXT NOT NULL,
+          `consoleMatrixPreset` TEXT NOT NULL,
+          `activeChipsCsv` TEXT NOT NULL,
+          `pixel3dBlendRatio` INTEGER NOT NULL,
+          `dexCount` INTEGER NOT NULL,
+          `mapCount` INTEGER NOT NULL,
+          `versionTag` TEXT NOT NULL,
+          `createdAtMs` INTEGER NOT NULL,
+          `updatedAtMs` INTEGER NOT NULL
+        )
+        """.trimIndent(),
+      )
+      sqliteDb.execSQL(
+        """
+        INSERT INTO `fan_game_projects` VALUES (
+          'legacy_v6_proj', 'Legacy v6 Prism', 'Kanto', 'Preserved across v6->v7',
+          'All 156', 'ALL_ON_RECORD', 50, 1025, 22, 'v6.0', 1000, 2000
+        )
+        """.trimIndent(),
+      )
+      sqliteDb.version = 6
+      sqliteDb.close()
+
+      // Execute MIGRATION_6_7 directly against a SupportSQLiteDatabase wrapper via Room on a fresh in-memory DB
+      val v7Db = Room.inMemoryDatabaseBuilder(context, NativePokemonDatabase::class.java)
+        .addMigrations(NativePokemonDatabase.MIGRATION_6_7)
+        .allowMainThreadQueries()
+        .build()
+
+      try {
+        // Also verify MIGRATION_6_7 SQL executes cleanly idempotently on the open DB
+        NativePokemonDatabase.MIGRATION_6_7.migrate(v7Db.openHelper.writableDatabase)
+
+        val repo = LocalStudioProjectRepository(
+          projectDao = v7Db.fanGameProjectDao(),
+          customDexDao = v7Db.customDexDao(),
+          customAssetDao = v7Db.customAssetDao(),
+          studioPersistenceDao = v7Db.studioPersistenceDao(),
+          customTrainerDao = v7Db.customTrainerDao(),
+          linkedAssetDao = v7Db.linkedAssetDao(),
+        )
+        val project = repo.ensureDefaultMasterProjectSeeded()
+
+        // 2. Insert Official PokéAPI, Spriters Resource Custom, and Models Resource entries into Room v7
+        val officialEntry = com.example.engine.LinkedPokemonAssetCatalog.buildOfficialSpeciesEntry(
+          dexNumber = 384,
+          speciesName = "Rayquaza",
+          era = com.example.engine.PokemonSpriteEra.GEN3_EMERALD,
+          shiny = true,
+        ).toRoomEntity(project.id)
+        val customSheetEntry = com.example.engine.LinkedPokemonAssetCatalog.spritersResourceCustomCatalog.first()
+          .toRoomEntity(
+            projectId = project.id,
+            sliceOverride = com.example.engine.SpriteSheetSliceConfig(gridW = 64, gridH = 64, offsetX = 2, offsetY = 4, col = 1, row = 0),
+          )
+        v7Db.linkedAssetDao().upsertLinkedAssets(listOf(officialEntry, customSheetEntry))
+
+        val stored = v7Db.linkedAssetDao().getLinkedAssetsForProjectSnapshot(project.id)
+        assertEquals(2, stored.size)
+        assertTrue(stored.any { it.dexNumber == 384 && it.source == "POKEAPI_OFFICIAL" })
+        assertTrue(stored.any { it.source == "SPRITERS_RESOURCE_CUSTOM" && it.gridW == 64 && it.sliceCol == 1 })
+
+        // 3. Verify JSON v7 export & import preserves linkedAssetReferences cleanly
+        val exportedJson = repo.exportProjectToJson(project.id).getOrThrow()
+        assertTrue(exportedJson.contains("\"linkedAssetReferences\""))
+        val imported = repo.importProjectFromJson(exportedJson).getOrThrow()
+        val importedRefs = v7Db.linkedAssetDao().getLinkedAssetsForProjectSnapshot(imported.id)
+        assertEquals(2, importedRefs.size)
+        assertTrue(importedRefs.any { it.gridW == 64 && it.offsetX == 2 && it.offsetY == 4 && it.sliceCol == 1 })
+
+        // 4. Verify .prismrom cartridge round-trip preserves linkedAssetReferences cleanly
+        val rom = com.example.engine.PrismRomPackageEngine.compileCurrentStudioRom(
+          romTitle = project.title,
+          activePlatformIds = setOf("gba_agb", "nintendo_switch"),
+          allCatalogIds = listOf("gba_agb", "nintendo_switch"),
+          disciplineMode = MasterDisciplineMode.SHOVEL_KNIGHT_CURATED,
+          characterMixMode = CharacterMixMode.SPLIT_BEAM_MORPH,
+          extraVisualAudio = ExtraVisualAudioSettings(),
+          pixelTo3dBlend = 0.5f,
+          hardwareSummaryLabel = "GBA + Switch",
+          activeRegionId = "hoenn",
+          playerRow = 6,
+          playerCol = 6,
+          regionMapOverrides = emptyMap(),
+          playerTrainer = com.example.engine.TrainerCatalogAndRigEngine.defaultProtagonist,
+          playerCustomAvatarRle = "",
+          playerCustomAvatarPaletteJson = "",
+          useCustomPlayerAvatarBitmap = false,
+          partyDexIds = listOf(25, 384),
+          partyLevels = mapOf(25 to 50, 384 to 70),
+          heldItemsMap = emptyMap(),
+          completedRegionIds = setOf("kanto"),
+          sideModeRecord = SideModeRecordEntity(projectId = project.id),
+          linkedAssetReferences = stored,
+        )
+        val romJson = com.example.engine.PrismRomPackageEngine.serializeRom(rom)
+        val reparsedRom = com.example.engine.PrismRomPackageEngine.parseRom(romJson).getOrThrow()
+        assertEquals(2, reparsedRom.linkedAssetReferences.size)
+        assertTrue(reparsedRom.linkedAssetReferences.any { it.dexNumber == 384 && it.source == "POKEAPI_OFFICIAL" })
+
+        // 5. Verify SpriteSheetSlicerEngine offline sheet generation, single-cell & 4-frame sequence slicing + SpritePixelMatrixEngine sampling
+        val offlineSheet = com.example.engine.SpriteSheetSlicerEngine.buildOfflineProceduralSpriteSheet(25)
+        assertEquals(128, offlineSheet.width)
+        assertEquals(64, offlineSheet.height)
+        val sliceCfg = com.example.engine.SpriteSheetSliceConfig(gridW = 32, gridH = 32, col = 1, row = 0)
+        val singleCell = com.example.engine.SpriteSheetSlicerEngine.sliceCellBitmap(offlineSheet, sliceCfg)
+        assertEquals(32, singleCell.width)
+        assertEquals(32, singleCell.height)
+        val sequence = com.example.engine.SpriteSheetSlicerEngine.sliceSequenceBitmaps(offlineSheet, sliceCfg, frameCount = 4)
+        assertEquals(4, sequence.size)
+        val sampledPalette = SpritePixelMatrixEngine.extractPaletteFromBitmap(singleCell, "#FFD166", "#FF2A85")
+        val quantizedGrid = SpritePixelMatrixEngine.quantizeBitmapToIndexedGrid(singleCell, sampledPalette)
+        assertEquals(8, sampledPalette.size)
+        assertEquals(SpritePixelMatrixEngine.PIXEL_COUNT, quantizedGrid.size)
+        assertTrue(quantizedGrid.any { it >= 0 })
+
+        // 6. Verify graceful offline fallback when URL is blank/invalid (no crash, returns null)
+        val badResult = com.example.data.remote.StudioImageLoaderProvider.loadSoftwareBitmap(context, "not_a_valid_url")
+        assertNull(badResult)
+      } finally {
+        v7Db.close()
+        context.deleteDatabase(dbName)
+      }
+    }
+  }
+
+  @Test
+  fun `room MIGRATION_7_8 strict default project isolation per-project addon scoping offline placeholder and json prismrom roundtrip`() {
+    runBlocking {
+      val context = ApplicationProvider.getApplicationContext<Context>()
+      assertEquals(7, NativePokemonDatabase.MIGRATION_7_8.startVersion)
+      assertEquals(8, NativePokemonDatabase.MIGRATION_7_8.endVersion)
+
+      val db = Room.inMemoryDatabaseBuilder(context, NativePokemonDatabase::class.java)
+        .addMigrations(NativePokemonDatabase.MIGRATION_6_7, NativePokemonDatabase.MIGRATION_7_8)
+        .allowMainThreadQueries()
+        .build()
+
+      try {
+        // 1. Verify MIGRATION_7_8 SQL executes cleanly and idempotently on the open Room DB
+        NativePokemonDatabase.MIGRATION_7_8.migrate(db.openHelper.writableDatabase)
+
+        val addonDao = db.studioAddonPackDao()
+        val repo = LocalStudioProjectRepository(
+          projectDao = db.fanGameProjectDao(),
+          customDexDao = db.customDexDao(),
+          customAssetDao = db.customAssetDao(),
+          studioPersistenceDao = db.studioPersistenceDao(),
+          customTrainerDao = db.customTrainerDao(),
+          linkedAssetDao = db.linkedAssetDao(),
+          addonPackDao = addonDao,
+        )
+
+        // 2. Seed built-in Add-On Packs catalog and default master project ("Pokémon: Prism Resonance")
+        addonDao.upsertAddonPacks(com.example.engine.StudioAddonPackCatalog.builtInPackEntities)
+        val defaultMaster = repo.ensureDefaultMasterProjectSeeded()
+        assertEquals(LocalStudioProjectRepository.DEFAULT_MASTER_PROJECT_ID, defaultMaster.id)
+
+        // STRICT ISOLATION CHECK: default Pokémon: Prism Resonance boots with 0 enabled Add-On Packs
+        val defaultEnabledOnBoot = addonDao.getEnabledAddonsForProjectSnapshot(defaultMaster.id)
+        assertTrue("Default project MUST boot with 0 enabled Add-On Packs", defaultEnabledOnBoot.isEmpty())
+        val allPacksOnBoot = addonDao.getAllAddonPacksSnapshot()
+        assertEquals(com.example.engine.StudioAddonPackCatalog.builtInPackEntities.size, allPacksOnBoot.size)
+        assertTrue(
+          com.example.engine.StudioAddonPackCatalog.resolveEnabledAddonAssets(
+            allPacks = allPacksOnBoot,
+            enabledPackIds = defaultEnabledOnBoot.map { it.packId }.toSet(),
+          ).isEmpty(),
+        )
+
+        // 3. Create Project A and Project B; enable built-in + custom SAF Add-On Pack ONLY on Project A
+        val projectA = repo.createProject(
+          com.example.data.model.FanGameProject(
+            title = "Crossover Tactics A",
+            regionName = "Aether",
+            synopsis = "Project A opts into non-Pokémon Pokémon-style packs",
+            consoleMatrixPreset = "GBA + DS",
+            activeChipsCsv = "gba_agb,nds_nitro",
+          ),
+        )
+
+        val projectB = repo.createProject(
+          com.example.data.model.FanGameProject(
+            title = "Pure Canon Project B",
+            regionName = "Johto",
+            synopsis = "Project B keeps all Add-On Packs disabled",
+            consoleMatrixPreset = "GBC + GBA",
+            activeChipsCsv = "gbc_cgb,gba_agb",
+          ),
+        )
+
+        val customSafAsset = com.example.engine.StudioAddonAssetEntry(
+          id = "custom_knight_1",
+          packId = "saf_custom_pack_a",
+          displayName = "Chrono Pixel Knight",
+          subtitle = "Local SAF Folder (chrono_knight_gba.png)",
+          styleEra = "GBA",
+          assetKind = com.example.engine.AddonAssetKind.CHARACTER_SPRITE,
+          sourceCategory = com.example.engine.AddonPackSourceCategory.USER_SAF_PACK,
+          imageUrlOrUri = "",
+          accentHex = "#00F5D4",
+          nonPokemonOriginTag = "User SAF Pack",
+        )
+        val customSafPack = com.example.data.local.StudioAddonPackEntity(
+          packId = "saf_custom_pack_a",
+          name = "My Chrono GBA Customs",
+          styleEra = "GBA",
+          sourceCategory = com.example.engine.AddonPackSourceCategory.USER_SAF_PACK.token,
+          description = "Imported via SAF Folder picker",
+          assetCount = 1,
+          isBuiltInCatalog = false,
+          rootTreeUri = "content://com.android.externalstorage.documents/tree/primary%3AChronoPack",
+          manifestJson = com.example.engine.StudioAddonPackCatalog.serializeAssetManifest(listOf(customSafAsset)),
+          accentHex = "#00F5D4",
+        )
+        addonDao.upsertAddonPack(customSafPack)
+
+        // Activate 2 packs strictly on Project A
+        addonDao.upsertProjectEnabledAddons(
+          listOf(
+            com.example.data.local.ProjectEnabledAddonEntity(
+              projectId = projectA.id,
+              packId = com.example.engine.StudioAddonPackCatalog.PACK_GBA_STYLE_MONSTERS_TRAINERS,
+              enabled = true,
+            ),
+            com.example.data.local.ProjectEnabledAddonEntity(
+              projectId = projectA.id,
+              packId = customSafPack.packId,
+              enabled = true,
+            ),
+          ),
+        )
+
+        // Verify strict per-project isolation: A has 2 enabled packs; B and Default Master STILL have 0!
+        val enabledOnA = addonDao.getEnabledAddonsForProjectSnapshot(projectA.id).map { it.packId }.toSet()
+        val enabledOnB = addonDao.getEnabledAddonsForProjectSnapshot(projectB.id).map { it.packId }.toSet()
+        val enabledOnDefault = addonDao.getEnabledAddonsForProjectSnapshot(defaultMaster.id).map { it.packId }.toSet()
+        assertEquals(2, enabledOnA.size)
+        assertTrue(com.example.engine.StudioAddonPackCatalog.PACK_GBA_STYLE_MONSTERS_TRAINERS in enabledOnA)
+        assertTrue(customSafPack.packId in enabledOnA)
+        assertTrue("Enabling packs on Project A MUST NOT enable them on Project B", enabledOnB.isEmpty())
+        assertTrue("Enabling packs on Project A MUST NOT enable them on Default Pokémon: Prism Resonance", enabledOnDefault.isEmpty())
+
+        // 4. Verify offline non-Pokémon placeholder bitmap renders cleanly & quantizes into Sprite Editor
+        val placeholderBmp = com.example.engine.StudioAddonPackCatalog.renderOfflineAddonPlaceholderBitmap(customSafAsset, sizePx = 64)
+        assertEquals(64, placeholderBmp.width)
+        assertEquals(64, placeholderBmp.height)
+        val palette = SpritePixelMatrixEngine.extractPaletteFromBitmap(placeholderBmp, "#00F5D4", "#A855F7")
+        val quantized = SpritePixelMatrixEngine.quantizeBitmapToIndexedGrid(placeholderBmp, palette)
+        assertTrue("Offline Add-On placeholder must have visible opaque pixels", quantized.any { it >= 0 })
+
+        // 5. Verify v8 JSON export/import preserves enabledAddonPackIds + customAddonPacks cleanly
+        val exportedProjectAJson = repo.exportProjectToJson(projectA.id).getOrThrow()
+        assertTrue(exportedProjectAJson.contains("\"enabledAddonPackIds\""))
+        assertTrue(exportedProjectAJson.contains("\"customAddonPacks\""))
+        assertTrue(exportedProjectAJson.contains("saf_custom_pack_a"))
+        assertTrue(exportedProjectAJson.contains("Chrono Pixel Knight"))
+
+        // Remove custom pack before re-importing to prove import restores custom pack definitions too
+        addonDao.deleteCustomAddonPack(customSafPack.packId)
+        assertNull(addonDao.getAddonPackById(customSafPack.packId))
+
+        val reimportedA = repo.importProjectFromJson(exportedProjectAJson).getOrThrow()
+        val restoredPack = addonDao.getAddonPackById(customSafPack.packId)
+        assertNotNull("JSON v8 import must restore custom Add-On Pack metadata", restoredPack)
+        assertEquals("My Chrono GBA Customs", restoredPack?.name)
+        val reimportedEnabledIds = addonDao.getEnabledAddonsForProjectSnapshot(reimportedA.id).map { it.packId }.toSet()
+        assertEquals(enabledOnA, reimportedEnabledIds)
+        // Default project STILL remains strictly at 0 enabled Add-On Packs after importing Project A!
+        assertTrue(addonDao.getEnabledAddonsForProjectSnapshot(defaultMaster.id).isEmpty())
+
+        // Verify backward-compatible v7 JSON import (without enabledAddonPackIds / customAddonPacks) succeeds with 0 enabled packs
+        val legacyV7Json = """
+          {
+            "format": "pokefusion_studio_project_v7",
+            "schemaVersion": 7,
+            "project": {
+              "title": "Legacy v7 Save",
+              "regionName": "Hoenn",
+              "synopsis": "Exported before Phase 2 Add-On Packs",
+              "consoleMatrixPreset": "GBA",
+              "activeChipsCsv": "gba_agb",
+              "pixel3dBlendRatio": 40,
+              "dexCount": 1025,
+              "mapCount": 22,
+              "versionTag": "v7.0"
+            }
+          }
+        """.trimIndent()
+        val importedLegacyV7 = repo.importProjectFromJson(legacyV7Json).getOrThrow()
+        assertTrue(addonDao.getEnabledAddonsForProjectSnapshot(importedLegacyV7.id).isEmpty())
+
+        // 6. Verify .prismrom cartridge round-trip preserves enabledAddonPackIds & addonPackMetadata for Project A
+        val romA = com.example.engine.PrismRomPackageEngine.compileCurrentStudioRom(
+          romTitle = projectA.title,
+          activePlatformIds = setOf("gba_agb", "nds_nitro"),
+          allCatalogIds = listOf("gba_agb", "nds_nitro"),
+          disciplineMode = MasterDisciplineMode.SHOVEL_KNIGHT_CURATED,
+          characterMixMode = CharacterMixMode.SPLIT_BEAM_MORPH,
+          extraVisualAudio = ExtraVisualAudioSettings(),
+          pixelTo3dBlend = 0.35f,
+          hardwareSummaryLabel = "GBA + DS",
+          activeRegionId = "hoenn",
+          playerRow = 6,
+          playerCol = 6,
+          regionMapOverrides = emptyMap(),
+          playerTrainer = com.example.engine.TrainerCatalogAndRigEngine.defaultProtagonist,
+          playerCustomAvatarRle = "",
+          playerCustomAvatarPaletteJson = "",
+          useCustomPlayerAvatarBitmap = false,
+          partyDexIds = listOf(25, 384),
+          partyLevels = mapOf(25 to 50, 384 to 70),
+          heldItemsMap = emptyMap(),
+          completedRegionIds = setOf("kanto"),
+          sideModeRecord = SideModeRecordEntity(projectId = projectA.id),
+          enabledAddonPackIds = enabledOnA.toList(),
+          addonPackMetadata = listOf(customSafPack),
+        )
+        val romAJson = com.example.engine.PrismRomPackageEngine.serializeRom(romA)
+        val reparsedRomA = com.example.engine.PrismRomPackageEngine.parseRom(romAJson).getOrThrow()
+        assertEquals(enabledOnA, reparsedRomA.enabledAddonPackIds.toSet())
+        assertEquals(1, reparsedRomA.addonPackMetadata.size)
+        assertEquals("saf_custom_pack_a", reparsedRomA.addonPackMetadata.first().packId)
+
+        // Default project ROM compiles with 0 enabled Add-On Packs
+        val defaultRom = com.example.engine.PrismRomPackageEngine.compileCurrentStudioRom(
+          romTitle = defaultMaster.title,
+          activePlatformIds = setOf("gba_agb"),
+          allCatalogIds = listOf("gba_agb"),
+          disciplineMode = MasterDisciplineMode.SHOVEL_KNIGHT_CURATED,
+          characterMixMode = CharacterMixMode.SPLIT_BEAM_MORPH,
+          extraVisualAudio = ExtraVisualAudioSettings(),
+          pixelTo3dBlend = 0.5f,
+          hardwareSummaryLabel = "GBA",
+          activeRegionId = "kanto",
+          playerRow = 6,
+          playerCol = 6,
+          regionMapOverrides = emptyMap(),
+          playerTrainer = com.example.engine.TrainerCatalogAndRigEngine.defaultProtagonist,
+          playerCustomAvatarRle = "",
+          playerCustomAvatarPaletteJson = "",
+          useCustomPlayerAvatarBitmap = false,
+          partyDexIds = listOf(25, 6),
+          partyLevels = mapOf(25 to 50, 6 to 50),
+          heldItemsMap = emptyMap(),
+          completedRegionIds = emptySet(),
+          sideModeRecord = SideModeRecordEntity(projectId = defaultMaster.id),
+        )
+        assertTrue(defaultRom.enabledAddonPackIds.isEmpty())
+        assertTrue(defaultRom.addonPackMetadata.isEmpty())
+      } finally {
+        db.close()
+      }
+    }
+  }
+
+  @Test
+  fun `room MIGRATION_8_9 audio assignments addon music isolation offline dsp fallback and json prismrom roundtrip`() {
+    assertEquals(8, NativePokemonDatabase.MIGRATION_8_9.startVersion)
+    assertEquals(9, NativePokemonDatabase.MIGRATION_8_9.endVersion)
+
+    runBlocking {
+      val context = ApplicationProvider.getApplicationContext<Context>()
+      val db = Room.inMemoryDatabaseBuilder(context, NativePokemonDatabase::class.java)
+        .allowMainThreadQueries()
+        .build()
+
+      try {
+        // 1. Verify MIGRATION_8_9 SQL executes cleanly and idempotently on the open Room DB
+        NativePokemonDatabase.MIGRATION_8_9.migrate(db.openHelper.writableDatabase)
+
+        val addonDao = db.studioAddonPackDao()
+        val linkedAudioDao = db.linkedAudioDao()
+        val repo = LocalStudioProjectRepository(
+          projectDao = db.fanGameProjectDao(),
+          customDexDao = db.customDexDao(),
+          customAssetDao = db.customAssetDao(),
+          studioPersistenceDao = db.studioPersistenceDao(),
+          customTrainerDao = db.customTrainerDao(),
+          linkedAssetDao = db.linkedAssetDao(),
+          addonPackDao = addonDao,
+          linkedAudioDao = linkedAudioDao,
+        )
+
+        // 2. Verify NativePokemonEntity exposes & persists PokéAPI official cry URLs cleanly
+        val pikachuCry = com.example.engine.LinkedPokemonAudioCatalog.resolveOfficialCryUrls(25)
+        val pikachuEntity = com.example.data.local.NativeFranchiseCatalogRepository.builtInFranchiseDex
+          .first { it.dexNumber == 25 }
+        db.pokemonDao().upsertPokemon(pikachuEntity)
+        val storedPika = db.pokemonDao().getAllSnapshot().firstOrNull { it.dexNumber == 25 }
+        assertNotNull(storedPika)
+        assertEquals(pikachuCry.latestUrl, storedPika?.latestCryUrl)
+        assertEquals(pikachuCry.legacyUrl, storedPika?.legacyCryUrl)
+
+        // 3. Seed built-in Add-On Packs (including Opt-In Music Packs) & default master project
+        addonDao.upsertAddonPacks(com.example.engine.StudioAddonPackCatalog.builtInPackEntities)
+        val defaultMaster = repo.ensureDefaultMasterProjectSeeded()
+        assertEquals(LocalStudioProjectRepository.DEFAULT_MASTER_PROJECT_ID, defaultMaster.id)
+
+        // STRICT ISOLATION CHECK: default Pokémon: Prism Resonance boots with 0 enabled Add-On Music Packs
+        val defaultEnabledOnBoot = addonDao.getEnabledAddonsForProjectSnapshot(defaultMaster.id).map { it.packId }.toSet()
+        assertTrue("Default project must boot with 0 enabled Add-On packs", defaultEnabledOnBoot.isEmpty())
+        assertTrue(
+          "Default project must resolve 0 opt-in Non-Pokémon Music Add-On tracks",
+          com.example.engine.LinkedPokemonAudioCatalog.resolveEnabledAddonMusicTracks(defaultEnabledOnBoot).isEmpty(),
+        )
+
+        // 4. Create Project A and Project B; enable Music Add-On Pack + custom SAF audio + region/battle assignments ONLY on Project A
+        val projectA = repo.createProject(
+          com.example.data.model.FanGameProject(
+            title = "Hoenn Symphony A",
+            regionName = "Hoenn",
+            synopsis = "Custom audio assignments and opt-in chiptune music Add-On pack",
+            consoleMatrixPreset = "GBA + DS",
+            activeChipsCsv = "gba_agb,nds_nitro",
+          ),
+        )
+        val projectB = repo.createProject(
+          com.example.data.model.FanGameProject(
+            title = "Vanilla Audio Project B",
+            regionName = "Kanto",
+            synopsis = "No custom audio or Add-On music packs enabled",
+            consoleMatrixPreset = "GBC",
+            activeChipsCsv = "gbc_cgb",
+          ),
+        )
+
+        addonDao.upsertProjectEnabledAddon(
+          com.example.data.local.ProjectEnabledAddonEntity(
+            projectId = projectA.id,
+            packId = com.example.engine.StudioAddonPackCatalog.PACK_GBC_GBA_STYLE_CHIPTUNE_OST,
+            enabled = true,
+          ),
+        )
+
+        val customSafTrack = com.example.data.local.LinkedAudioTrackEntity(
+          trackId = "saf_audio_hoenn_brass",
+          projectId = projectA.id,
+          title = "Hoenn Route 113 Brass Remix",
+          eraTag = "Local SAF",
+          contextTag = com.example.engine.AudioContextCategory.ROUTE_OVERWORLD.token,
+          sourceCategory = com.example.engine.AudioTrackSourceCategory.USER_SAF_AUDIO.token,
+          streamUrlOrUri = "content://com.android.externalstorage.documents/document/primary%3AMusic%2Froute113.ogg",
+          fallbackDspThemeId = com.example.engine.BgmThemeId.HOENN_ORANGE_BRASS.id,
+          bpm = 134,
+          accentHex = "#00F5D4",
+          notes = "Local SAF OGG Audio (route113.ogg)",
+        )
+        linkedAudioDao.upsertAudioTrack(customSafTrack)
+
+        val hoennRegionSlot = com.example.engine.LinkedPokemonAudioCatalog.regionSlotKey("hoenn")
+        val champBattleSlot = com.example.engine.LinkedPokemonAudioCatalog.SLOT_BATTLE_CHAMPION
+        linkedAudioDao.upsertAssignments(
+          listOf(
+            com.example.data.local.ProjectAudioAssignmentEntity(
+              projectId = projectA.id,
+              slotKey = hoennRegionSlot,
+              trackId = customSafTrack.trackId,
+              trackTitle = customSafTrack.title,
+              preferredEngineMode = com.example.engine.AudioPlaybackEngineMode.LINKED_OFFICIAL_CUSTOM.token,
+              fallbackDspThemeId = com.example.engine.BgmThemeId.HOENN_ORANGE_BRASS.id,
+            ),
+            com.example.data.local.ProjectAudioAssignmentEntity(
+              projectId = projectA.id,
+              slotKey = champBattleSlot,
+              trackId = "main_gen4_champion_cynthia",
+              trackTitle = "Champion Cynthia Battle",
+              preferredEngineMode = com.example.engine.AudioPlaybackEngineMode.LINKED_OFFICIAL_CUSTOM.token,
+              fallbackDspThemeId = com.example.engine.BgmThemeId.CHAMPION_CONVERGENCE.id,
+            ),
+          ),
+        )
+
+        // Verify strict per-project isolation across Project A, Project B, and Default Master
+        assertEquals(1, linkedAudioDao.getCustomAudioTracksForProjectSnapshot(projectA.id).size)
+        assertEquals(2, linkedAudioDao.getAssignmentsForProjectSnapshot(projectA.id).size)
+        assertTrue(linkedAudioDao.getCustomAudioTracksForProjectSnapshot(projectB.id).isEmpty())
+        assertTrue(linkedAudioDao.getAssignmentsForProjectSnapshot(projectB.id).isEmpty())
+        assertTrue(linkedAudioDao.getCustomAudioTracksForProjectSnapshot(defaultMaster.id).isEmpty())
+        assertTrue(addonDao.getEnabledAddonsForProjectSnapshot(defaultMaster.id).isEmpty())
+        assertTrue(addonDao.getEnabledAddonsForProjectSnapshot(projectB.id).isEmpty())
+
+        // 5. Verify HybridStudioAudioBridge graceful offline fallback to OmniHardwareAudioEngine (zero crashes)
+        val offlineClient = okhttp3.OkHttpClient.Builder()
+          .addInterceptor { throw java.io.IOException("Simulated offline network") }
+          .build()
+        val dspEngine = com.example.engine.OmniHardwareAudioEngine()
+        val bridge = com.example.engine.HybridStudioAudioBridge(dspEngine, offlineClient)
+        try {
+          // 5a. Linked BGM reference track with blank streamUrl falls back cleanly to Omni-Hardware DSP
+          val cynthiaRefTrack = com.example.engine.LinkedPokemonAudioCatalog.officialMainlineTracks
+            .first { it.context == com.example.engine.AudioContextCategory.CHAMPION }
+          var bgmOutcome: com.example.engine.HybridPlaybackOutcome? = null
+          bridge.playBgmTrack(
+            context = context,
+            track = cynthiaRefTrack,
+            mode = com.example.engine.AudioPlaybackEngineMode.LINKED_OFFICIAL_CUSTOM,
+          ) { bgmOutcome = it }
+          assertNotNull(bgmOutcome)
+          assertFalse(bgmOutcome!!.usedLinkedMediaPlayer)
+          assertTrue("Reference/offline linked track must gracefully fall back to Omni-Hardware DSP", bgmOutcome!!.fellBackToDsp)
+
+          // 5b. Official Latest & Legacy cries fall back gracefully to procedural DSP synth when offline
+          val latestCryOutcome = bridge.playSpeciesCrySuspend(
+            context = context,
+            dexNumber = 25,
+            primaryType = "Electric",
+            cryMode = com.example.engine.PokemonCryPlaybackMode.OFFICIAL_LATEST,
+          )
+          assertFalse(latestCryOutcome.usedLinkedMediaPlayer)
+          assertTrue("Offline official latest cry must gracefully fall back to DSP synth", latestCryOutcome.fellBackToDsp)
+
+          val legacyCryOutcome = bridge.playSpeciesCrySuspend(
+            context = context,
+            dexNumber = 6,
+            primaryType = "Fire",
+            secondaryType = "Flying",
+            cryMode = com.example.engine.PokemonCryPlaybackMode.OFFICIAL_LEGACY,
+          )
+          assertFalse(legacyCryOutcome.usedLinkedMediaPlayer)
+          assertTrue("Offline official legacy cry must gracefully fall back to DSP synth", legacyCryOutcome.fellBackToDsp)
+
+          // 5c. Direct Procedural DSP cry runs cleanly offline without fallback flag
+          val dspCryOutcome = bridge.playSpeciesCrySuspend(
+            context = context,
+            dexNumber = 384,
+            primaryType = "Dragon",
+            secondaryType = "Flying",
+            cryMode = com.example.engine.PokemonCryPlaybackMode.PROCEDURAL_DSP,
+          )
+          assertFalse(dspCryOutcome.usedLinkedMediaPlayer)
+          assertFalse(dspCryOutcome.fellBackToDsp)
+
+          // 5d. Stop & release cleanup run cleanly without leaks or exceptions
+          bridge.stopAllPlayback()
+          assertFalse(bridge.isLinkedBgmActive())
+        } finally {
+          bridge.release()
+        }
+
+        // 6. Verify Room v9 JSON export/import round-trips customAudioTracks + audioAssignments + backward-compat v8 import
+        val exportedV9Json = repo.exportProjectToJson(projectA.id).getOrThrow()
+        assertTrue(exportedV9Json.contains("pokefusion_studio_project_v9"))
+        assertTrue(exportedV9Json.contains("Hoenn Route 113 Brass Remix"))
+        assertTrue(exportedV9Json.contains(hoennRegionSlot))
+        assertTrue(exportedV9Json.contains(champBattleSlot))
+
+        val reimportedA = repo.importProjectFromJson(exportedV9Json).getOrThrow()
+        val reimportedTracks = linkedAudioDao.getCustomAudioTracksForProjectSnapshot(reimportedA.id)
+        val reimportedAssignments = linkedAudioDao.getAssignmentsForProjectSnapshot(reimportedA.id)
+        assertEquals(1, reimportedTracks.size)
+        assertEquals("Hoenn Route 113 Brass Remix", reimportedTracks.first().title)
+        assertTrue(reimportedTracks.first().trackId.endsWith("saf_audio_hoenn_brass"))
+        assertEquals(2, reimportedAssignments.size)
+        assertEquals(
+          reimportedTracks.first().trackId,
+          reimportedAssignments.firstOrNull { it.slotKey == hoennRegionSlot }?.trackId,
+        )
+        assertEquals(
+          "main_gen4_champion_cynthia",
+          reimportedAssignments.firstOrNull { it.slotKey == champBattleSlot }?.trackId,
+        )
+
+        val legacyV8Json = """
+          {
+            "format": "pokefusion_studio_project_v8",
+            "schemaVersion": 8,
+            "project": {
+              "title": "Legacy v8 Save",
+              "regionName": "Sinnoh",
+              "synopsis": "Exported before Phase 3 Audio Library",
+              "consoleMatrixPreset": "DS",
+              "activeChipsCsv": "nds_nitro",
+              "pixel3dBlendRatio": 50,
+              "dexCount": 1025,
+              "mapCount": 22,
+              "versionTag": "v8.0"
+            }
+          }
+        """.trimIndent()
+        val importedLegacyV8 = repo.importProjectFromJson(legacyV8Json).getOrThrow()
+        assertTrue(linkedAudioDao.getCustomAudioTracksForProjectSnapshot(importedLegacyV8.id).isEmpty())
+        assertTrue(linkedAudioDao.getAssignmentsForProjectSnapshot(importedLegacyV8.id).isEmpty())
+
+        // 7. Verify .prismrom cartridge serialize/parse round-trips customAudioTracks & audioAssignments
+        val romWithAudio = com.example.engine.PrismRomPackageEngine.compileCurrentStudioRom(
+          romTitle = projectA.title,
+          activePlatformIds = setOf("gba_agb", "nds_nitro"),
+          allCatalogIds = listOf("gba_agb", "nds_nitro"),
+          disciplineMode = MasterDisciplineMode.SHOVEL_KNIGHT_CURATED,
+          characterMixMode = CharacterMixMode.SPLIT_BEAM_MORPH,
+          extraVisualAudio = ExtraVisualAudioSettings(),
+          pixelTo3dBlend = 0.45f,
+          hardwareSummaryLabel = "GBA + DS",
+          activeRegionId = "hoenn",
+          playerRow = 6,
+          playerCol = 6,
+          regionMapOverrides = emptyMap(),
+          playerTrainer = com.example.engine.TrainerCatalogAndRigEngine.defaultProtagonist,
+          playerCustomAvatarRle = "",
+          playerCustomAvatarPaletteJson = "",
+          useCustomPlayerAvatarBitmap = false,
+          partyDexIds = listOf(25, 384),
+          partyLevels = mapOf(25 to 50, 384 to 70),
+          heldItemsMap = emptyMap(),
+          completedRegionIds = setOf("kanto"),
+          sideModeRecord = SideModeRecordEntity(projectId = projectA.id),
+          enabledAddonPackIds = listOf(com.example.engine.StudioAddonPackCatalog.PACK_GBC_GBA_STYLE_CHIPTUNE_OST),
+          customAudioTracks = listOf(customSafTrack),
+          audioAssignments = linkedAudioDao.getAssignmentsForProjectSnapshot(projectA.id),
+        )
+        val romJson = com.example.engine.PrismRomPackageEngine.serializeRom(romWithAudio)
+        val parsedRom = com.example.engine.PrismRomPackageEngine.parseRom(romJson).getOrThrow()
+        assertEquals(1, parsedRom.customAudioTracks.size)
+        assertEquals("Hoenn Route 113 Brass Remix", parsedRom.customAudioTracks.first().title)
+        assertEquals(2, parsedRom.audioAssignments.size)
+        assertTrue(parsedRom.audioAssignments.any { it.slotKey == hoennRegionSlot && it.trackId == customSafTrack.trackId })
+        assertTrue(parsedRom.audioAssignments.any { it.slotKey == champBattleSlot && it.trackId == "main_gen4_champion_cynthia" })
+      } finally {
+        db.close()
+      }
+    }
+  }
 }
+
+

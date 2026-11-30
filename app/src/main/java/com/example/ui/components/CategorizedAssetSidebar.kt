@@ -29,10 +29,13 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.AutoAwesomeMotion
+import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.Compare
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.Map
@@ -74,6 +77,7 @@ import com.example.data.model.ConsoleHardwareCatalog
 import com.example.data.model.CustomDexEntry
 import com.example.data.model.CustomStudioAsset
 import com.example.data.model.FanGameProject
+import com.example.engine.StudioAddonAssetEntry
 import com.example.engine.TrainerCatalogAndRigEngine
 import com.example.engine.TrainerCharacterSpec
 import com.example.engine.TrainerPose
@@ -124,6 +128,12 @@ fun CategorizedAssetSidebar(
   customTrainers: List<CustomTrainerEntity> = emptyList(),
   onSelectTrainer: ((TrainerCharacterSpec) -> Unit)? = null,
   onDeleteCustomTrainer: ((String) -> Unit)? = null,
+  enabledAddonAssets: List<StudioAddonAssetEntry> = emptyList(),
+  enabledAddonPackCount: Int = 0,
+  onOpenAddonPacksManager: (() -> Unit)? = null,
+  onCompareAddonAsset: ((StudioAddonAssetEntry) -> Unit)? = null,
+  onSliceAddonAsset: ((StudioAddonAssetEntry) -> Unit)? = null,
+  onTraceAddonAsset: ((StudioAddonAssetEntry) -> Unit)? = null,
   isCompactDrawerMode: Boolean = false,
   modifier: Modifier = Modifier,
 ) {
@@ -299,12 +309,34 @@ fun CategorizedAssetSidebar(
     }
   }
 
+  // Strictly isolated Add-On assets for the ACTIVE project ONLY (empty when 0 packs enabled)
+  val addonByIdMap = remember(enabledAddonAssets) {
+    enabledAddonAssets.associateBy { "addon_${it.packId}_${it.id}" }
+  }
+
+  val addonSidebarAssets = remember(enabledAddonAssets, activeProject?.id) {
+    enabledAddonAssets.map { entry ->
+      BuiltInAssetItem(
+        id = "addon_${entry.packId}_${entry.id}",
+        name = entry.displayName,
+        category = AssetCategory.ADDONS,
+        consoleLineage = "${entry.styleEra} Style • ${entry.nonPokemonOriginTag}",
+        chipAddon = entry.assetKind.label,
+        spriteSeedId = 0, // Strictly 0 = non-Pokémon custom
+        shaderFormula = "ADDON:${entry.packId}|${entry.id}",
+        projectId = activeProject?.id.orEmpty(),
+        databaseTag = "ADD-ON",
+      )
+    }
+  }
+
   val isSearching = searchQuery.isNotBlank()
 
   val displayedAssets = remember(
     allCloudAssets,
     roomSpriteAssets,
     trainerSidebarAssets,
+    addonSidebarAssets,
     integratedDatabaseAssets,
     selectedCategory,
     searchQuery,
@@ -316,6 +348,7 @@ fun CategorizedAssetSidebar(
       addAll(roomSpriteAssets)
       addAll(allCloudAssets)
       addAll(trainerSidebarAssets)
+      addAll(addonSidebarAssets)
       addAll(StudioViewModel.builtInSidebarAssets)
       addAll(integratedDatabaseAssets)
     }
@@ -328,7 +361,7 @@ fun CategorizedAssetSidebar(
           item.consoleLineage.lowercase().contains(q) ||
           item.chipAddon.lowercase().contains(q) ||
           item.shaderFormula.lowercase().contains(q) ||
-          item.spriteSeedId.toString() == q ||
+          (item.spriteSeedId > 0 && item.spriteSeedId.toString() == q) ||
           (item.databaseTag?.lowercase()?.contains(q) == true)
       }.sortedByDescending { it.category == selectedCategory }
     } else {
@@ -452,9 +485,17 @@ fun CategorizedAssetSidebar(
               )
               Spacer(modifier = Modifier.height(2.dp))
               Text(
-                text = category.badge,
+                text = if (category == AssetCategory.ADDONS && enabledAddonPackCount > 0) {
+                  "+$enabledAddonPackCount ON"
+                } else {
+                  category.badge
+                },
                 style = MaterialTheme.typography.labelSmall,
-                color = if (isSelected) StudioTextPrimary else StudioTextSecondary,
+                color = when {
+                  category == AssetCategory.ADDONS && enabledAddonPackCount > 0 -> SgbEmerald
+                  isSelected -> StudioTextPrimary
+                  else -> StudioTextSecondary
+                },
                 maxLines = 1,
               )
             }
@@ -622,26 +663,82 @@ fun CategorizedAssetSidebar(
               horizontalAlignment = Alignment.CenterHorizontally,
               verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-              Text(
-                text = "No matching assets in integrated DB",
-                style = MaterialTheme.typography.labelLarge,
-                color = StudioTextPrimary,
-              )
-              Text(
-                text = "Try searching by species name, Dex #, type, or chip name.",
-                style = MaterialTheme.typography.labelSmall,
-                color = StudioTextSecondary,
-              )
-              if (isSearching) {
-                TextButton(
-                  onClick = { onSearchQueryChange("") },
-                  modifier = Modifier.testTag("sidebar_clear_search_button"),
-                ) {
-                  Text("Clear Search", color = CyberCyan)
+              if (!isSearching && selectedCategory == AssetCategory.ADDONS) {
+                Icon(
+                  imageVector = Icons.Default.Extension,
+                  contentDescription = "Add-On Packs Isolated",
+                  tint = VoxelViolet,
+                  modifier = Modifier.size(28.dp),
+                )
+                Text(
+                  text = "Add-On Packs Disabled",
+                  style = MaterialTheme.typography.labelLarge,
+                  fontWeight = FontWeight.Bold,
+                  color = StudioTextPrimary,
+                )
+                Text(
+                  text = "Opt-in non-Pokémon customs are OFF by default so Prism Resonance stays 100% pure. Enable packs per project in Resource Manager.",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = StudioTextSecondary,
+                )
+                if (onOpenAddonPacksManager != null) {
+                  TextButton(
+                    onClick = onOpenAddonPacksManager,
+                    modifier = Modifier.testTag("sidebar_manage_addons_button"),
+                  ) {
+                    Text("Manage Add-On Packs", color = VoxelViolet, fontWeight = FontWeight.Bold)
+                  }
+                }
+              } else {
+                Text(
+                  text = "No matching assets in integrated DB",
+                  style = MaterialTheme.typography.labelLarge,
+                  color = StudioTextPrimary,
+                )
+                Text(
+                  text = "Try searching by species name, Dex #, type, or chip name.",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = StudioTextSecondary,
+                )
+                if (isSearching) {
+                  TextButton(
+                    onClick = { onSearchQueryChange("") },
+                    modifier = Modifier.testTag("sidebar_clear_search_button"),
+                  ) {
+                    Text("Clear Search", color = CyberCyan)
+                  }
                 }
               }
             }
           } else {
+            if (!isSearching && selectedCategory == AssetCategory.ADDONS && onOpenAddonPacksManager != null) {
+              Row(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .clip(RoundedCornerShape(8.dp))
+                  .background(VoxelViolet.copy(alpha = 0.14f))
+                  .border(1.dp, VoxelViolet.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                  .clickable(onClick = onOpenAddonPacksManager)
+                  .padding(horizontal = 8.dp, vertical = 6.dp)
+                  .testTag("sidebar_addons_active_banner"),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Text(
+                  text = "$enabledAddonPackCount Opt-In Pack(s) Active",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = VoxelViolet,
+                  fontWeight = FontWeight.Bold,
+                )
+                Text(
+                  text = "Manage",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = CyberCyan,
+                  fontWeight = FontWeight.Bold,
+                )
+              }
+              Spacer(modifier = Modifier.height(6.dp))
+            }
             LazyColumn(
               modifier = Modifier.weight(1f),
               verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -657,14 +754,25 @@ fun CategorizedAssetSidebar(
                 } else {
                   null
                 }
+                val matchedAddonEntry = if (asset.category == AssetCategory.ADDONS) {
+                  addonByIdMap[asset.id]
+                } else {
+                  null
+                }
                 SidebarAssetCard(
                   asset = asset,
                   accentColor = categoryAccentColor(asset.category),
                   matchesActiveProject = matchesActiveProject,
                   showCategoryTag = isSearching,
                   trainerSpec = matchedTrainerSpec,
+                  addonAsset = matchedAddonEntry,
+                  onCompareAddon = matchedAddonEntry?.let { entry -> { onCompareAddonAsset?.invoke(entry) } },
+                  onSliceAddon = matchedAddonEntry?.let { entry -> { onSliceAddonAsset?.invoke(entry) } },
+                  onTraceAddon = matchedAddonEntry?.let { entry -> { onTraceAddonAsset?.invoke(entry) } },
                   onClick = {
-                    if (matchedTrainerSpec != null && onSelectTrainer != null) {
+                    if (matchedAddonEntry != null) {
+                      onCompareAddonAsset?.invoke(matchedAddonEntry)
+                    } else if (matchedTrainerSpec != null && onSelectTrainer != null) {
                       onSelectTrainer(matchedTrainerSpec)
                     } else if (asset.id.startsWith("room_spr_")) {
                       val sprId = asset.id.removePrefix("room_spr_")
@@ -839,6 +947,10 @@ private fun SidebarAssetCard(
   matchesActiveProject: Boolean,
   showCategoryTag: Boolean,
   trainerSpec: TrainerCharacterSpec? = null,
+  addonAsset: StudioAddonAssetEntry? = null,
+  onCompareAddon: (() -> Unit)? = null,
+  onSliceAddon: (() -> Unit)? = null,
+  onTraceAddon: (() -> Unit)? = null,
   onClick: () -> Unit,
   onDelete: (() -> Unit)?,
 ) {
@@ -864,6 +976,7 @@ private fun SidebarAssetCard(
         asset = asset,
         accentColor = accentColor,
         trainerSpec = trainerSpec,
+        addonAsset = addonAsset,
       )
 
       Column(modifier = Modifier.weight(1f)) {
@@ -972,6 +1085,47 @@ private fun SidebarAssetCard(
         }
       }
     }
+    if (addonAsset != null) {
+      Spacer(modifier = Modifier.height(6.dp))
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+      ) {
+        if (onCompareAddon != null) {
+          SidebarQuickActionPill(
+            icon = Icons.Default.Compare,
+            label = "Cmp",
+            tint = CyberCyan,
+            onClick = onCompareAddon,
+            modifier = Modifier
+              .weight(1f)
+              .testTag("sidebar_addon_compare_${addonAsset.id}"),
+          )
+        }
+        if (onSliceAddon != null) {
+          SidebarQuickActionPill(
+            icon = Icons.Default.GridOn,
+            label = "Slice",
+            tint = SuperFxGold,
+            onClick = onSliceAddon,
+            modifier = Modifier
+              .weight(1f)
+              .testTag("sidebar_addon_slice_${addonAsset.id}"),
+          )
+        }
+        if (onTraceAddon != null) {
+          SidebarQuickActionPill(
+            icon = Icons.Default.Brush,
+            label = "Trace",
+            tint = SgbEmerald,
+            onClick = onTraceAddon,
+            modifier = Modifier
+              .weight(1f)
+              .testTag("sidebar_addon_trace_${addonAsset.id}"),
+          )
+        }
+      }
+    }
   }
 }
 
@@ -980,7 +1134,18 @@ private fun AssetThumbnailPreview(
   asset: BuiltInAssetItem,
   accentColor: Color,
   trainerSpec: TrainerCharacterSpec? = null,
+  addonAsset: StudioAddonAssetEntry? = null,
 ) {
+  if (addonAsset != null) {
+    AddonAssetThumbnail(
+      asset = addonAsset,
+      modifier = Modifier
+        .size(46.dp)
+        .testTag("asset_thumbnail_${asset.id}"),
+    )
+    return
+  }
+
   Box(
     modifier = Modifier
       .size(46.dp)
@@ -1023,6 +1188,7 @@ private fun categoryIcon(category: AssetCategory): ImageVector = when (category)
   AssetCategory.SPRITES -> Icons.Default.AutoAwesomeMotion
   AssetCategory.MODELS_3D -> Icons.Default.ViewInAr
   AssetCategory.TRAINERS -> Icons.Default.Person
+  AssetCategory.ADDONS -> Icons.Default.Extension
   AssetCategory.TEXTURES -> Icons.Default.Texture
   AssetCategory.TILESETS -> Icons.Default.GridOn
   AssetCategory.CHIPS_SHADERS -> Icons.Default.Memory
@@ -1034,6 +1200,7 @@ private fun categoryAccentColor(category: AssetCategory): Color = when (category
   AssetCategory.SPRITES -> CyberCyan
   AssetCategory.MODELS_3D -> VoxelViolet
   AssetCategory.TRAINERS -> SuperFxGold
+  AssetCategory.ADDONS -> VoxelViolet
   AssetCategory.TEXTURES -> Mode7Sky
   AssetCategory.TILESETS -> SgbEmerald
   AssetCategory.CHIPS_SHADERS -> SuperFxGold

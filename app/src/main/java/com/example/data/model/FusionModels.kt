@@ -61,6 +61,7 @@ enum class AssetCategory(val id: String, val label: String, val badge: String) {
   SPRITES("sprites", "Sprites", "2D+HD"),
   MODELS_3D("models_3d", "3D Models", "VOX+POLY"),
   TRAINERS("trainers", "Trainers", "2D+3D"),
+  ADDONS("addons", "Add-Ons", "OPT-IN"),
   TEXTURES("textures", "Textures", "PBR+TEX"),
   TILESETS("tilesets", "Tilesets", "MODE-7"),
   CHIPS_SHADERS("chips", "Chips & Shaders", "ASIC+FX"),

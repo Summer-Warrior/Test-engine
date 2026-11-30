@@ -18,16 +18,17 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DragIndicator
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FolderSpecial
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -64,9 +65,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import com.example.data.local.NativePokemonEntity
+import com.example.data.local.ProjectAudioAssignmentEntity
 import com.example.data.local.ResourceCategory
+import com.example.data.local.StudioAddonPackEntity
 import com.example.data.local.StudioResourceEntity
 import com.example.data.model.FanGameProject
+import com.example.engine.AudioPlaybackEngineMode
+import com.example.engine.LinkedAudioTrackSpec
+import com.example.engine.PokemonCryPlaybackMode
+import com.example.engine.StudioAddonAssetEntry
+import com.example.ui.AudioConsoleUiState
 import com.example.ui.theme.CyberCyan
 import com.example.ui.theme.ElectricCrimson
 import com.example.ui.theme.Mode7Sky
@@ -83,7 +92,8 @@ import kotlin.math.roundToInt
 
 /**
  * Local Room-backed Resource Manager UI Panel categorizing SFX, Background Music, and Map Tiles
- * with interactive drag-and-drop assignment directly onto Fan Game Project drop targets.
+ * with interactive drag-and-drop assignment directly onto Fan Game Project drop targets,
+ * plus an isolated Opt-In Add-On Packs drawer for non-Pokémon customs in the Pokémon art style.
  */
 @Composable
 fun ResourceManagerSection(
@@ -102,7 +112,42 @@ fun ResourceManagerSection(
     description: String,
   ) -> Unit,
   onDeleteCustomResource: (String) -> Unit,
+  allAddonPacks: List<StudioAddonPackEntity> = emptyList(),
+  enabledAddonPackIds: Set<String> = emptySet(),
+  showAddonPacksTabInitially: Boolean = false,
+  onToggleAddonPackEnabled: (packId: String, enabled: Boolean) -> Unit = { _, _ -> },
+  onImportSafFolderPack: () -> Unit = {},
+  onImportSafZipPack: () -> Unit = {},
+  onDeleteCustomAddonPack: (packId: String) -> Unit = {},
+  onCompareAddonAsset: (StudioAddonAssetEntry) -> Unit = {},
+  onSliceAddonAsset: (StudioAddonAssetEntry) -> Unit = {},
+  onTraceAddonAsset: (StudioAddonAssetEntry) -> Unit = {},
+  visibleAudioTracks: List<LinkedAudioTrackSpec> = emptyList(),
+  audioAssignments: List<ProjectAudioAssignmentEntity> = emptyList(),
+  audioState: AudioConsoleUiState = AudioConsoleUiState(),
+  featuredPokemon: NativePokemonEntity? = null,
+  onSetPlaybackEngineMode: (AudioPlaybackEngineMode) -> Unit = {},
+  onSetCryPlaybackMode: (PokemonCryPlaybackMode) -> Unit = {},
+  onPlayLinkedAudioTrack: (LinkedAudioTrackSpec) -> Unit = {},
+  onToggleBgm: () -> Unit = {},
+  onToggleMute: () -> Unit = {},
+  onAuditionFeaturedCry: (PokemonCryPlaybackMode) -> Unit = {},
+  onAssignAudioTrackToSlot: (slotKey: String, track: LinkedAudioTrackSpec) -> Unit = { _, _ -> },
+  onClearAudioSlotAssignment: (slotKey: String) -> Unit = {},
+  onImportSafAudioFile: () -> Unit = {},
+  onImportSafAudioFolder: () -> Unit = {},
+  onDeleteCustomAudioTrack: (trackId: String) -> Unit = {},
+  showAudioLibraryTabInitially: Boolean = false,
 ) {
+  var activeResourceTab by remember(showAddonPacksTabInitially, showAudioLibraryTabInitially) {
+    mutableStateOf(
+      when {
+        showAudioLibraryTabInitially -> 1
+        showAddonPacksTabInitially -> 2
+        else -> 0
+      },
+    ) // 0=Room Assets, 1=Music & Cries A/B, 2=Add-On Packs
+  }
   var selectedCategoryFilter by remember { mutableStateOf<ResourceCategory?>(null) }
   var searchQuery by remember { mutableStateOf("") }
   var showAddDialog by remember { mutableStateOf(false) }
@@ -160,6 +205,100 @@ fun ResourceManagerSection(
       },
   ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+      // Top Section Switcher: Core Room Assets vs Music & Cries A/B Library vs Opt-In Add-On Packs
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        FilterChip(
+          selected = activeResourceTab == 0,
+          onClick = { activeResourceTab = 0 },
+          leadingIcon = {
+            Icon(Icons.Default.FolderSpecial, contentDescription = "Room Assets", modifier = Modifier.size(16.dp))
+          },
+          label = { Text("Room Assets (${resources.size})") },
+          colors = FilterChipDefaults.filterChipColors(
+            selectedContainerColor = CyberCyan.copy(alpha = 0.22f),
+            selectedLabelColor = CyberCyan,
+            selectedLeadingIconColor = CyberCyan,
+          ),
+          modifier = Modifier.testTag("resource_mode_core_assets"),
+        )
+        FilterChip(
+          selected = activeResourceTab == 1,
+          onClick = { activeResourceTab = 1 },
+          leadingIcon = {
+            Icon(Icons.Default.LibraryMusic, contentDescription = "Music & Cries A/B", modifier = Modifier.size(16.dp))
+          },
+          label = { Text("Music & Cries A/B (${visibleAudioTracks.size})") },
+          colors = FilterChipDefaults.filterChipColors(
+            selectedContainerColor = SuperFxGold.copy(alpha = 0.24f),
+            selectedLabelColor = SuperFxGold,
+            selectedLeadingIconColor = SuperFxGold,
+          ),
+          modifier = Modifier.testTag("resource_mode_audio_library"),
+        )
+        FilterChip(
+          selected = activeResourceTab == 2,
+          onClick = { activeResourceTab = 2 },
+          leadingIcon = {
+            Icon(Icons.Default.Extension, contentDescription = "Add-On Packs", modifier = Modifier.size(16.dp))
+          },
+          label = {
+            Text(
+              text = if (enabledAddonPackIds.isEmpty()) {
+                "Add-On Packs (Opt-In • 0 On)"
+              } else {
+                "Add-On Packs (${enabledAddonPackIds.size} On)"
+              },
+            )
+          },
+          colors = FilterChipDefaults.filterChipColors(
+            selectedContainerColor = VoxelViolet.copy(alpha = 0.26f),
+            selectedLabelColor = VoxelViolet,
+            selectedLeadingIconColor = VoxelViolet,
+          ),
+          modifier = Modifier.testTag("resource_mode_addon_packs"),
+        )
+      }
+
+      if (activeResourceTab == 1) {
+        AudioLibraryAndComparePanel(
+          visibleTracks = visibleAudioTracks,
+          audioAssignments = audioAssignments,
+          audioState = audioState,
+          activeProject = activeProject,
+          featuredPokemon = featuredPokemon,
+          enabledAddonPackIds = enabledAddonPackIds,
+          onSetPlaybackEngineMode = onSetPlaybackEngineMode,
+          onSetCryPlaybackMode = onSetCryPlaybackMode,
+          onPlayTrack = onPlayLinkedAudioTrack,
+          onToggleBgm = onToggleBgm,
+          onToggleMute = onToggleMute,
+          onAuditionFeaturedCry = onAuditionFeaturedCry,
+          onAssignTrackToSlot = onAssignAudioTrackToSlot,
+          onClearSlotAssignment = onClearAudioSlotAssignment,
+          onImportSafAudioFile = onImportSafAudioFile,
+          onImportSafAudioFolder = onImportSafAudioFolder,
+          onDeleteCustomTrack = onDeleteCustomAudioTrack,
+          onOpenAddonPacksTab = { activeResourceTab = 2 },
+        )
+      } else if (activeResourceTab == 2) {
+        StudioAddonPacksPanel(
+          allAddonPacks = allAddonPacks,
+          enabledPackIds = enabledAddonPackIds,
+          activeProject = activeProject,
+          onTogglePackEnabled = onToggleAddonPackEnabled,
+          onImportSafFolderPack = onImportSafFolderPack,
+          onImportSafZipPack = onImportSafZipPack,
+          onDeleteCustomPack = onDeleteCustomAddonPack,
+          onCompareAddonAsset = onCompareAddonAsset,
+          onSliceAddonAsset = onSliceAddonAsset,
+          onTraceAddonAsset = onTraceAddonAsset,
+        )
+      } else {
       // Header & Room Summary Card
       Card(
         modifier = Modifier
@@ -509,6 +648,7 @@ fun ResourceManagerSection(
           }
         }
       }
+      }
     }
 
     // Floating Drag Ghost Pill rendered cleanly over workspace while dragging
@@ -557,7 +697,7 @@ fun ResourceManagerSection(
 }
 
 private fun iconForResourceCategory(category: ResourceCategory) = when (category) {
-  ResourceCategory.SFX -> Icons.Default.VolumeUp
+  ResourceCategory.SFX -> Icons.AutoMirrored.Filled.VolumeUp
   ResourceCategory.BGM -> Icons.Default.LibraryMusic
   ResourceCategory.MAP_TILES -> Icons.Default.GridView
 }

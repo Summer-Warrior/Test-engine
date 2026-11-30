@@ -55,6 +55,7 @@ import com.example.data.local.CreatureVariantForm
 import com.example.data.local.NationalAtlasIndex
 import com.example.data.local.NativePokemonEntity
 import com.example.engine.MasterCanonTemplateCatalog
+import com.example.engine.PokemonCryPlaybackMode
 import com.example.ui.theme.CyberCyan
 import com.example.ui.theme.Mode7Sky
 import com.example.ui.theme.SgbEmerald
@@ -84,6 +85,8 @@ fun ResonanceAtlasDexCard(
   onHydrateFromPokeApi: (String) -> Unit,
   onPlaySpeciesCry: (AtlasSpeciesIndexItem) -> Unit,
   onHarmonizeSpecies: (Int) -> Unit,
+  cryPlaybackMode: PokemonCryPlaybackMode = PokemonCryPlaybackMode.PROCEDURAL_DSP,
+  onSelectCryPlaybackMode: (PokemonCryPlaybackMode) -> Unit = {},
 ) {
   val hydratedByDex = remember(nativeList) { nativeList.associateBy { it.dexNumber } }
   val fullIndex = remember(hydratedByDex) { NationalAtlasIndex.buildCompleteIndex(hydratedByDex) }
@@ -179,6 +182,29 @@ fun ResonanceAtlasDexCard(
           ),
           modifier = Modifier.testTag("atlas_toggle_3d_thumbs"),
         )
+      }
+
+      // Cry A/B Compare Mode Strip for Atlas Auditioning (#0001–#1025)
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text("Cry Mode:", style = MaterialTheme.typography.labelSmall, color = StudioTextSecondary)
+        PokemonCryPlaybackMode.entries.forEach { mode ->
+          FilterChip(
+            selected = cryPlaybackMode == mode,
+            onClick = { onSelectCryPlaybackMode(mode) },
+            label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) },
+            colors = FilterChipDefaults.filterChipColors(
+              selectedContainerColor = SgbEmerald.copy(alpha = 0.22f),
+              selectedLabelColor = SgbEmerald,
+            ),
+            modifier = Modifier.testTag("atlas_cry_mode_${mode.token.lowercase()}"),
+          )
+        }
       }
 
       // 5 Atlas Views Switcher

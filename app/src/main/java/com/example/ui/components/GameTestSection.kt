@@ -78,6 +78,7 @@ import com.example.data.local.StudioItemCatalog
 import com.example.data.local.StudioItemEntity
 import com.example.data.model.ConsoleFusionConfig
 import com.example.data.model.MasterDisciplineMode
+import com.example.engine.AudioPlaybackEngineMode
 import com.example.engine.BattleGimmickMode
 import com.example.engine.BattleMoveSpec
 import com.example.engine.BgmThemeId
@@ -91,6 +92,7 @@ import com.example.engine.ImpactWeight
 import com.example.engine.MasterCanonTemplateCatalog
 import com.example.engine.MoveDirection
 import com.example.engine.PoiInteractionKind
+import com.example.engine.PokemonCryPlaybackMode
 import com.example.engine.PokemonType
 import com.example.engine.RegionPointOfInterest
 import com.example.engine.SideModeType
@@ -243,6 +245,9 @@ fun GameTestSection(
   onExportPrismRom: (com.example.engine.PrismRomCartridge) -> Unit = {},
   onDeleteCompiledRom: (String) -> Unit = {},
   isStandaloneRomPlayer: Boolean = false,
+  onSetPlaybackEngineMode: (AudioPlaybackEngineMode) -> Unit = {},
+  onSetCryPlaybackMode: (PokemonCryPlaybackMode) -> Unit = {},
+  onOpenFullAudioLibrary: (() -> Unit)? = null,
 ) {
   val haptics = LocalHapticFeedback.current
   val visuals = hardwareState.convergedVisuals
@@ -580,6 +585,9 @@ fun GameTestSection(
           onPlayLeadCry = onPlayLeadCry,
           onToggleAmbientBed = onToggleAmbientBed,
           onPlaySfx = onPlaySfx,
+          onSetPlaybackEngineMode = onSetPlaybackEngineMode,
+          onSetCryPlaybackMode = onSetCryPlaybackMode,
+          onOpenFullAudioLibrary = if (isStandaloneRomPlayer) null else onOpenFullAudioLibrary,
         )
         GameTestHudPanel.REGIONS -> GameTestRegionAtlasPanel(
           gameState = gameState,

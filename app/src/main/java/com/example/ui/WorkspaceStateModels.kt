@@ -6,6 +6,7 @@ import com.example.data.model.ExtraVisualAudioSettings
 import com.example.data.model.MasterDisciplineMode
 import com.example.engine.AmbientBedType
 import com.example.engine.AudioConvergenceSolver
+import com.example.engine.AudioPlaybackEngineMode
 import com.example.engine.BattleGimmickMode
 import com.example.engine.BattleMoveSpec
 import com.example.engine.BgmThemeId
@@ -15,9 +16,11 @@ import com.example.engine.HardwareConvergenceSolver
 import com.example.engine.HardwarePlatformSpec
 import com.example.engine.HardwareRuntimePresetCatalog
 import com.example.engine.MoveDirection
+import com.example.engine.PokemonCryPlaybackMode
 import com.example.engine.PokemonType
 import com.example.engine.RegionPointOfInterest
 import com.example.engine.SpritePixelMatrixEngine
+import com.example.engine.SpriteSheetSliceConfig
 import com.example.engine.StatusCondition
 import com.example.engine.TerrainCondition
 import com.example.engine.TimeOfDayCycle
@@ -37,6 +40,13 @@ enum class SpriteToolMode(val label: String) {
 enum class SpriteEditTarget(val label: String) {
   CREATURE("Creature Rig"),
   PLAYER_AVATAR("Player Hero Avatar"),
+}
+
+enum class ViewportCompareMode(val label: String) {
+  PROCEDURAL_ONLY("Procedural Only"),
+  LINKED_REFERENCE("Linked Reference"),
+  SIDE_BY_SIDE("Side-by-Side"),
+  SPLIT_OVERLAY("Split Overlay"),
 }
 
 /**
@@ -65,6 +75,15 @@ data class SpriteEditorUiState(
   val renderedPreviewBitmap: Bitmap? = null,
   val playerCustomSpriteBitmap: Bitmap? = null,
   val useCustomPlayerAvatarBitmap: Boolean = false,
+  val referenceBitmap: Bitmap? = null,
+  val referenceLabel: String = "",
+  val referenceUrlOrUri: String = "",
+  val referenceSliceConfig: SpriteSheetSliceConfig? = null,
+  val onionSkinEnabled: Boolean = true,
+  val onionSkinOpacity: Float = 0.45f,
+  val onionSkinNudgeX: Int = 0,
+  val onionSkinNudgeY: Int = 0,
+  val showSideBySidePreview: Boolean = true,
 ) {
   val currentFrame: List<Int>
     get() = frames.getOrElse(activeFrameIndex) { List(SpritePixelMatrixEngine.PIXEL_COUNT) { -1 } }
@@ -183,7 +202,7 @@ data class HardwareRegistryUiState(
 )
 
 /**
- * Hoisted Omni-Hardware Audio Console state.
+ * Hoisted Omni-Hardware Audio Console & A/B Hybrid Audio Comparison state.
  */
 data class AudioConsoleUiState(
   val isMuted: Boolean = false,
@@ -194,4 +213,10 @@ data class AudioConsoleUiState(
   val activeAmbientBed: AmbientBedType = AmbientBedType.MEADOW_WIND,
   val lowHpUrgencyActive: Boolean = false,
   val bossClimaxActive: Boolean = false,
+  val playbackEngineMode: AudioPlaybackEngineMode = AudioPlaybackEngineMode.DSP_OMNI_HARDWARE,
+  val activeLinkedTrackId: String? = null,
+  val activeLinkedTrackTitle: String = "",
+  val activeAudioStatusLabel: String = "Omni-Hardware 44.1kHz 64-Step DSP",
+  val usedOfflineDspFallback: Boolean = false,
+  val cryPlaybackMode: PokemonCryPlaybackMode = PokemonCryPlaybackMode.PROCEDURAL_DSP,
 )

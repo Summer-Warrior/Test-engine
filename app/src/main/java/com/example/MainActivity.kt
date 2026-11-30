@@ -81,6 +81,9 @@ import com.example.data.local.NativeFranchiseCatalogRepository
 import com.example.data.local.NativePokemonDatabase
 import com.example.data.model.AssetCategory
 import com.example.data.repository.LocalStudioProjectRepository
+import com.example.engine.LinkedAssetCatalogEntry
+import com.example.engine.LinkedPokemonAssetCatalog
+import com.example.engine.PokemonSpriteEra
 import com.example.ui.StudioViewModel
 import com.example.ui.StudioWorkspaceTab
 import com.example.ui.UiState
@@ -90,12 +93,14 @@ import com.example.ui.components.CategorizedAssetSidebar
 import com.example.ui.components.CloudFanGameHubSection
 import com.example.ui.components.FranchiseDexAndCreatorSection
 import com.example.ui.components.GameTestSection
+import com.example.ui.components.LinkedAssetBrowserDialog
 import com.example.ui.components.OmniConsoleFusionViewport
 import com.example.ui.components.ProjectDashboard
 import com.example.ui.components.ProjectEditorDialog
 import com.example.ui.components.ProjectSwitcherDialog
 import com.example.ui.components.ResourceManagerSection
 import com.example.ui.components.SpriteEditorSection
+import com.example.ui.components.SpriteSheetSlicerDialog
 import com.example.ui.components.WorldMapAndChipLabSection
 import com.example.ui.theme.CyberCyan
 import com.example.ui.theme.MyApplicationTheme
@@ -140,6 +145,9 @@ fun PokeFusionRootApp() {
           customAssetDao = localDb.customAssetDao(),
           studioPersistenceDao = localDb.studioPersistenceDao(),
           customTrainerDao = localDb.customTrainerDao(),
+          linkedAssetDao = localDb.linkedAssetDao(),
+          addonPackDao = localDb.studioAddonPackDao(),
+          linkedAudioDao = localDb.linkedAudioDao(),
         )
         StudioViewModel(
           appContext = app.applicationContext,
@@ -151,6 +159,9 @@ fun PokeFusionRootApp() {
           ),
           persistenceDao = localDb.studioPersistenceDao(),
           customTrainerDao = localDb.customTrainerDao(),
+          linkedAssetDao = localDb.linkedAssetDao(),
+          addonPackDao = localDb.studioAddonPackDao(),
+          linkedAudioDao = localDb.linkedAudioDao(),
         )
       }
     },
@@ -210,7 +221,84 @@ fun PokeFusionStudioWorkspace(
   val studioItems by viewModel.studioItems.collectAsStateWithLifecycle()
   val atlasProgressMap by viewModel.atlasProgressMap.collectAsStateWithLifecycle()
   val compiledRoms by viewModel.compiledRoms.collectAsStateWithLifecycle()
+  val linkedAssets by viewModel.linkedAssets.collectAsStateWithLifecycle()
+  val allAddonPacks by viewModel.allAddonPacks.collectAsStateWithLifecycle()
+  val enabledAddonPackIds by viewModel.enabledAddonPackIds.collectAsStateWithLifecycle()
+  val enabledAddonAssets by viewModel.enabledAddonAssets.collectAsStateWithLifecycle()
+  val openResourceManagerToAddons by viewModel.openResourceManagerToAddons.collectAsStateWithLifecycle()
+  val openResourceManagerToAudioLibrary by viewModel.openResourceManagerToAudioLibrary.collectAsStateWithLifecycle()
+  val visibleAudioLibraryTracks by viewModel.visibleAudioLibraryTracks.collectAsStateWithLifecycle()
+  val projectAudioAssignments by viewModel.projectAudioAssignments.collectAsStateWithLifecycle()
+  val viewportCompareMode by viewModel.viewportCompareMode.collectAsStateWithLifecycle()
+  val splitOverlayFraction by viewModel.splitOverlayFraction.collectAsStateWithLifecycle()
+  val activeLinkedReference by viewModel.activeLinkedReference.collectAsStateWithLifecycle()
+  val activeLinkedReferenceBitmap by viewModel.activeLinkedReferenceBitmap.collectAsStateWithLifecycle()
   var pendingExportRom by remember { mutableStateOf<com.example.engine.PrismRomCartridge?>(null) }
+  var showLinkedAssetBrowser by remember { mutableStateOf(false) }
+  var slicerTargetEntry by remember { mutableStateOf<LinkedAssetCatalogEntry?>(null) }
+  var slicerInitialBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+
+  // Android SAF Sprite Sheet Image Importer (zero broad storage permissions)
+  val importSafSheetLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.OpenDocument(),
+  ) { uri ->
+    if (uri != null) {
+      val name = uri.lastPathSegment?.substringAfterLast('/') ?: "Sprite Sheet.png"
+      viewModel.importSafSpriteSheetUri(uri, name) { entry, bmp ->
+        slicerTargetEntry = entry
+        slicerInitialBitmap = bmp
+        showLinkedAssetBrowser = false
+      }
+    }
+  }
+
+  // Android SAF 3D Model (.obj / .glb / texture) Importer (zero broad storage permissions)
+  val importSaf3dLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.OpenDocument(),
+  ) { uri ->
+    if (uri != null) {
+      val name = uri.lastPathSegment?.substringAfterLast('/') ?: "Custom_3D_Model.obj"
+      viewModel.importSaf3dModelUri(uri, name)
+    }
+  }
+
+  // Android SAF Add-On Pack Folder Importer (zero broad storage permissions)
+  val importAddonFolderLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.OpenDocumentTree(),
+  ) { uri ->
+    if (uri != null) {
+      viewModel.importSafFolderAddonPack(uri)
+    }
+  }
+
+  // Android SAF Add-On Pack ZIP Archive Importer (zero broad storage permissions)
+  val importAddonZipLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.OpenDocument(),
+  ) { uri ->
+    if (uri != null) {
+      val name = uri.lastPathSegment?.substringAfterLast('/') ?: "addon_pack.zip"
+      viewModel.importSafZipAddonPack(uri, name)
+    }
+  }
+
+  // Android SAF Local Audio File Importer (.mp3 / .ogg / .wav / .m4a — zero broad storage permissions)
+  val importSafAudioFileLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.OpenDocument(),
+  ) { uri ->
+    if (uri != null) {
+      val name = uri.lastPathSegment?.substringAfterLast('/') ?: "Custom_Track.ogg"
+      viewModel.importSafAudioFile(uri, name)
+    }
+  }
+
+  // Android SAF Local Audio Folder Importer (zero broad storage permissions)
+  val importSafAudioFolderLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.OpenDocumentTree(),
+  ) { uri ->
+    if (uri != null) {
+      viewModel.importSafAudioFolder(uri)
+    }
+  }
 
   // Android Storage Access Framework JSON Project Export Launcher (zero broad storage permissions)
   val exportJsonLauncher = rememberLauncherForActivityResult(
@@ -260,7 +348,7 @@ fun PokeFusionStudioWorkspace(
       .replace(Regex("[^a-z0-9]+"), "_")
       .trim('_')
       .ifBlank { "pokefusion_studio_project" }
-    exportJsonLauncher.launch("${slug}_v6.json")
+    exportJsonLauncher.launch("${slug}_v9.json")
   }
 
   val launchImportJson: () -> Unit = {
@@ -436,6 +524,27 @@ fun PokeFusionStudioWorkspace(
             if (compactMode) scope.launch { drawerState.close() }
           },
           onDeleteCustomTrainer = { id -> viewModel.deleteCustomTrainerFromRoom(id) },
+          enabledAddonAssets = enabledAddonAssets,
+          enabledAddonPackCount = enabledAddonPackIds.size,
+          onOpenAddonPacksManager = {
+            if (compactMode) scope.launch { drawerState.close() }
+            viewModel.openAddonPacksManager()
+          },
+          onCompareAddonAsset = { addonAsset ->
+            viewModel.compareAddonAssetInViewport(addonAsset)
+            if (compactMode) scope.launch { drawerState.close() }
+          },
+          onSliceAddonAsset = { addonAsset ->
+            if (compactMode) scope.launch { drawerState.close() }
+            viewModel.prepareAddonAssetForSlicer(addonAsset) { entry, bmp ->
+              slicerTargetEntry = entry
+              slicerInitialBitmap = bmp
+            }
+          },
+          onTraceAddonAsset = { addonAsset ->
+            viewModel.traceAddonAssetInSpriteEditor(addonAsset)
+            if (compactMode) scope.launch { drawerState.close() }
+          },
           isCompactDrawerMode = compactMode,
         )
       }
@@ -488,7 +597,7 @@ fun PokeFusionStudioWorkspace(
                       overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                      text = "${hardwareState.convergedVisuals.activeCount}/${hardwareState.allPlatforms.size} HW • ${syncStatus.statusLabel} • Offline Room v6",
+                      text = "${hardwareState.convergedVisuals.activeCount}/${hardwareState.allPlatforms.size} HW • ${syncStatus.statusLabel} • Room v9",
                       style = MaterialTheme.typography.labelSmall,
                       color = StudioTextSecondary,
                       maxLines = 1,
@@ -669,6 +778,23 @@ fun PokeFusionStudioWorkspace(
                   onEditHeroInSpriteEditor = { viewModel.editHeroInSpriteEditor(openTab = true) },
                   onToggleUseCustomPlayerAvatar = { viewModel.toggleUseCustomPlayerAvatarBitmap() },
                   onSaveCustomTrainer = { spec -> viewModel.saveCustomTrainerToRoom(spec) },
+                  compareMode = viewportCompareMode,
+                  linkedReferenceEntry = activeLinkedReference,
+                  linkedReferenceBitmap = activeLinkedReferenceBitmap,
+                  splitOverlayFraction = splitOverlayFraction,
+                  onSelectCompareMode = { viewModel.selectViewportCompareMode(it) },
+                  onUpdateSplitOverlay = { viewModel.updateSplitOverlayFraction(it) },
+                  onOpenLinkedAssetBrowser = { showLinkedAssetBrowser = true },
+                  onOpenSpriteSheetSlicer = {
+                    slicerInitialBitmap = null
+                    slicerTargetEntry = activeLinkedReference ?: LinkedPokemonAssetCatalog.buildOfficialSpeciesEntry(
+                      dexNumber = primaryPokemon.dexNumber,
+                      speciesName = primaryPokemon.name,
+                      era = PokemonSpriteEra.GEN5_BW,
+                    )
+                  },
+                  cryPlaybackMode = audioState.cryPlaybackMode,
+                  onSelectCryPlaybackMode = { mode -> viewModel.setCryPlaybackMode(mode) },
                 )
               }
 
@@ -701,6 +827,24 @@ fun PokeFusionStudioWorkspace(
                   onLoadSavedSprite = { viewModel.loadSavedSpriteFromRoom(it) },
                   onDeleteSavedSprite = { viewModel.deleteSavedSpriteFromRoom(it) },
                   onApplyPaletteToSpecies = { p1, p2 -> viewModel.applyEditedPaletteToActivePokemon(p1, p2) },
+                  convergedVisuals = hardwareState.convergedVisuals,
+                  onOpenLinkedAssetBrowser = { showLinkedAssetBrowser = true },
+                  onOpenSpriteSheetSlicer = {
+                    slicerInitialBitmap = null
+                    slicerTargetEntry = activeLinkedReference ?: LinkedPokemonAssetCatalog.buildOfficialSpeciesEntry(
+                      dexNumber = primaryPokemon.dexNumber,
+                      speciesName = primaryPokemon.name,
+                      era = PokemonSpriteEra.GEN5_BW,
+                    )
+                  },
+                  onToggleOnionSkin = { viewModel.toggleSpriteOnionSkin() },
+                  onUpdateOnionSkinOpacity = { viewModel.updateSpriteOnionSkinOpacity(it) },
+                  onNudgeOnionSkin = { dx, dy -> viewModel.nudgeSpriteOnionSkin(dx, dy) },
+                  onResetOnionSkinNudge = { viewModel.resetSpriteOnionSkinNudge() },
+                  onClearReference = { viewModel.clearSpriteReference() },
+                  onSampleReferencePaletteOnly = { viewModel.sampleReferencePaletteOnly() },
+                  onSampleReferencePaletteAndPixels = { viewModel.sampleReferencePaletteAndPixels() },
+                  onToggleSideBySidePreview = { viewModel.toggleSpriteSideBySidePreview() },
                 )
               }
 
@@ -731,6 +875,53 @@ fun PokeFusionStudioWorkspace(
                   onDeleteCustomResource = { id ->
                     viewModel.deleteCustomRoomResource(id)
                   },
+                  allAddonPacks = allAddonPacks,
+                  enabledAddonPackIds = enabledAddonPackIds,
+                  showAddonPacksTabInitially = openResourceManagerToAddons,
+                  onToggleAddonPackEnabled = { packId, enabled ->
+                    viewModel.setAddonPackEnabledForActiveProject(packId, enabled)
+                  },
+                  onImportSafFolderPack = {
+                    importAddonFolderLauncher.launch(null)
+                  },
+                  onImportSafZipPack = {
+                    importAddonZipLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream", "*/*"))
+                  },
+                  onDeleteCustomAddonPack = { packId ->
+                    viewModel.deleteCustomAddonPack(packId)
+                  },
+                  onCompareAddonAsset = { addonAsset ->
+                    viewModel.compareAddonAssetInViewport(addonAsset)
+                  },
+                  onSliceAddonAsset = { addonAsset ->
+                    viewModel.prepareAddonAssetForSlicer(addonAsset) { entry, bmp ->
+                      slicerTargetEntry = entry
+                      slicerInitialBitmap = bmp
+                    }
+                  },
+                  onTraceAddonAsset = { addonAsset ->
+                    viewModel.traceAddonAssetInSpriteEditor(addonAsset)
+                  },
+                  visibleAudioTracks = visibleAudioLibraryTracks,
+                  audioAssignments = projectAudioAssignments,
+                  audioState = audioState,
+                  featuredPokemon = primaryPokemon,
+                  showAudioLibraryTabInitially = openResourceManagerToAudioLibrary,
+                  onSetPlaybackEngineMode = { mode -> viewModel.setAudioPlaybackEngineMode(mode) },
+                  onSetCryPlaybackMode = { mode -> viewModel.setCryPlaybackMode(mode) },
+                  onPlayLinkedAudioTrack = { track -> viewModel.playLinkedAudioTrack(track) },
+                  onToggleBgm = { viewModel.toggleBgmPlayback() },
+                  onToggleMute = { viewModel.toggleAudioMute() },
+                  onAuditionFeaturedCry = { mode -> viewModel.playPokemonCry(primaryPokemon, overrideMode = mode) },
+                  onAssignAudioTrackToSlot = { slotKey, track -> viewModel.assignAudioTrackToSlot(slotKey, track) },
+                  onClearAudioSlotAssignment = { slotKey -> viewModel.clearAudioAssignmentForSlot(slotKey) },
+                  onImportSafAudioFile = {
+                    importSafAudioFileLauncher.launch(arrayOf("audio/*", "application/ogg", "*/*"))
+                  },
+                  onImportSafAudioFolder = {
+                    importSafAudioFolderLauncher.launch(null)
+                  },
+                  onDeleteCustomAudioTrack = { trackId -> viewModel.deleteCustomAudioTrack(trackId) },
                 )
               }
 
@@ -829,6 +1020,9 @@ fun PokeFusionStudioWorkspace(
                   onInstallHomeShortcut = installRomHomeShortcut,
                   onExportPrismRom = launchExportPrismRom,
                   onDeleteCompiledRom = { viewModel.deleteCompiledRom(it) },
+                  onSetPlaybackEngineMode = { mode -> viewModel.setAudioPlaybackEngineMode(mode) },
+                  onSetCryPlaybackMode = { mode -> viewModel.setCryPlaybackMode(mode) },
+                  onOpenFullAudioLibrary = { viewModel.openAudioLibraryManager() },
                 )
               }
 
@@ -900,6 +1094,8 @@ fun PokeFusionStudioWorkspace(
                   onSyncEncyclopediaNow = { viewModel.syncEncyclopediaSourcesNow() },
                   onPlayAtlasSpeciesCry = { item -> viewModel.playAtlasSpeciesCry(item) },
                   onHarmonizeSpecies = { dex -> viewModel.harmonizeSpeciesWithHardware(dex) },
+                  cryPlaybackMode = audioState.cryPlaybackMode,
+                  onSelectCryPlaybackMode = { mode -> viewModel.setCryPlaybackMode(mode) },
                 )
               }
 
@@ -1031,6 +1227,76 @@ fun PokeFusionStudioWorkspace(
           captureCurrentEngineSettings = captureEngine,
         )
         showQuickCreateProjectDialog = false
+      },
+    )
+  }
+
+  if (showLinkedAssetBrowser) {
+    LinkedAssetBrowserDialog(
+      initialDexNumber = primaryPokemon.dexNumber,
+      savedLinkedAssets = linkedAssets,
+      onDismiss = { showLinkedAssetBrowser = false },
+      onCompareInViewport = { entry ->
+        viewModel.selectLinkedReferenceForViewport(entry = entry, slicedBitmap = null, openFusionTab = true)
+      },
+      onLoadAsSpriteReference = { entry ->
+        viewModel.loadLinkedReferenceIntoSpriteEditor(entry = entry, openEditorTab = true)
+      },
+      onOpenInSheetSlicer = { entry ->
+        showLinkedAssetBrowser = false
+        slicerInitialBitmap = null
+        slicerTargetEntry = entry
+      },
+      onSaveToProjectVault = { entry ->
+        viewModel.saveLinkedAssetToRoom(entry)
+      },
+      onDeleteFromVault = { id ->
+        viewModel.deleteLinkedAssetFromRoom(id)
+      },
+      onImportSafSpriteSheet = {
+        importSafSheetLauncher.launch(arrayOf("image/png", "image/webp", "image/jpeg", "image/*"))
+      },
+      onImportSaf3dModel = {
+        importSaf3dLauncher.launch(arrayOf("*/*"))
+      },
+    )
+  }
+
+  slicerTargetEntry?.let { entry ->
+    SpriteSheetSlicerDialog(
+      entry = entry,
+      initialSheetBitmap = slicerInitialBitmap,
+      onDismiss = {
+        slicerTargetEntry = null
+        slicerInitialBitmap = null
+      },
+      onImportLocalSheet = {
+        importSafSheetLauncher.launch(arrayOf("image/png", "image/webp", "image/jpeg", "image/*"))
+      },
+      onUseSingleFrameAsReference = { bmp, cfg, srcEntry ->
+        viewModel.loadLinkedReferenceIntoSpriteEditor(
+          entry = srcEntry,
+          preSlicedBitmap = bmp,
+          sliceConfig = cfg,
+          openEditorTab = true,
+        )
+      },
+      onUseSingleFrameInViewport = { bmp, _, srcEntry ->
+        viewModel.selectLinkedReferenceForViewport(
+          entry = srcEntry,
+          slicedBitmap = bmp,
+          openFusionTab = true,
+        )
+      },
+      onSliceSequenceToEditor = { frames, cfg, srcEntry ->
+        viewModel.loadSlicedSequenceIntoSpriteEditor(
+          bitmaps = frames,
+          entry = srcEntry,
+          sliceConfig = cfg,
+        )
+      },
+      onSaveSliceToVault = { cfg, srcEntry ->
+        viewModel.saveLinkedAssetToRoom(entry = srcEntry, sliceConfig = cfg)
       },
     )
   }

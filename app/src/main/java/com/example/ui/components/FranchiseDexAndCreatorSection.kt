@@ -58,6 +58,7 @@ import com.example.data.local.EncyclopediaEntryEntity
 import com.example.data.local.EncyclopediaSourceStatusEntity
 import com.example.data.local.NativePokemonEntity
 import com.example.data.model.CustomDexEntry
+import com.example.engine.PokemonCryPlaybackMode
 import com.example.ui.UiState
 import com.example.ui.theme.CyberCyan
 import com.example.ui.theme.ElectricCrimson
@@ -93,6 +94,8 @@ fun FranchiseDexAndCreatorSection(
   onSyncEncyclopediaNow: () -> Unit,
   onPlayAtlasSpeciesCry: (AtlasSpeciesIndexItem) -> Unit,
   onHarmonizeSpecies: (Int) -> Unit,
+  cryPlaybackMode: PokemonCryPlaybackMode = PokemonCryPlaybackMode.PROCEDURAL_DSP,
+  onSelectCryPlaybackMode: (PokemonCryPlaybackMode) -> Unit = {},
 ) {
   var showCreateDialog by remember { mutableStateOf(false) }
   var pokeApiInput by remember { mutableStateOf("") }
@@ -153,6 +156,8 @@ fun FranchiseDexAndCreatorSection(
       onHydrateFromPokeApi = onImportFromPokeApi,
       onPlaySpeciesCry = onPlayAtlasSpeciesCry,
       onHarmonizeSpecies = onHarmonizeSpecies,
+      cryPlaybackMode = cryPlaybackMode,
+      onSelectCryPlaybackMode = onSelectCryPlaybackMode,
     )
 
     // Header & Create Unique Species CTA

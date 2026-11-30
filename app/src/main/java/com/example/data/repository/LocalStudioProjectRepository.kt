@@ -9,9 +9,17 @@ import com.example.data.local.CustomTrainerDao
 import com.example.data.local.CustomTrainerEntity
 import com.example.data.local.FanGameProjectDao
 import com.example.data.local.FanGameProjectEntity
+import com.example.data.local.LinkedAssetDao
+import com.example.data.local.LinkedAssetReferenceEntity
+import com.example.data.local.LinkedAudioDao
+import com.example.data.local.LinkedAudioTrackEntity
+import com.example.data.local.ProjectAudioAssignmentEntity
+import com.example.data.local.ProjectEnabledAddonEntity
 import com.example.data.local.SavedMapEntity
 import com.example.data.local.SavedSpriteEntity
 import com.example.data.local.SideModeRecordEntity
+import com.example.data.local.StudioAddonPackDao
+import com.example.data.local.StudioAddonPackEntity
 import com.example.data.local.StudioPersistenceDao
 import com.example.data.model.CustomDexEntry
 import com.example.data.model.CustomStudioAsset
@@ -26,7 +34,7 @@ import org.json.JSONObject
 import java.util.UUID
 
 /**
- * 100% Offline Single-Source-of-Truth Studio Project Repository backed exclusively by Room v6 DAOs.
+ * 100% Offline Single-Source-of-Truth Studio Project Repository backed exclusively by Room v9 DAOs.
  * Eliminates all network/auth gates and provides full JSON project export/import via SAF.
  */
 class LocalStudioProjectRepository(
@@ -35,6 +43,9 @@ class LocalStudioProjectRepository(
   private val customAssetDao: CustomAssetDao,
   private val studioPersistenceDao: StudioPersistenceDao,
   private val customTrainerDao: CustomTrainerDao? = null,
+  private val linkedAssetDao: LinkedAssetDao? = null,
+  private val addonPackDao: StudioAddonPackDao? = null,
+  private val linkedAudioDao: LinkedAudioDao? = null,
 ) {
 
   fun observeProjects(): Flow<List<FanGameProject>> =
@@ -131,6 +142,10 @@ class LocalStudioProjectRepository(
     studioPersistenceDao.deleteCampaignState(projectId)
     studioPersistenceDao.deleteSideModeRecord(projectId)
     customTrainerDao?.deleteTrainersForProject(projectId)
+    linkedAssetDao?.deleteLinkedAssetsForProject(projectId)
+    addonPackDao?.deleteProjectEnabledAddons(projectId)
+    linkedAudioDao?.deleteAudioTracksForProject(projectId)
+    linkedAudioDao?.deleteAssignmentsForProject(projectId)
     // Never leave studio with zero projects
     if (projectDao.countProjects() == 0) {
       ensureDefaultMasterProjectSeeded()
@@ -209,11 +224,18 @@ class LocalStudioProjectRepository(
       val savedSprites = studioPersistenceDao.getSavedSpritesForProjectSnapshot(projectId)
       val savedMaps = studioPersistenceDao.getMapsForProjectSnapshot(projectId)
       val customTrainers = customTrainerDao?.getTrainersForProjectSnapshot(projectId).orEmpty()
+      val linkedAssets = linkedAssetDao?.getLinkedAssetsForProjectSnapshot(projectId).orEmpty()
       val sideModeRecord = studioPersistenceDao.getSideModeRecord(projectId)
+      val enabledAddons = addonPackDao?.getEnabledAddonsForProjectSnapshot(projectId).orEmpty()
+      val enabledAddonPackIds = enabledAddons.map { it.packId }.distinct().sorted()
+      val allAddonPacks = addonPackDao?.getAllAddonPacksSnapshot().orEmpty()
+      val exportedCustomPacks = allAddonPacks.filter { !it.isBuiltInCatalog || it.packId in enabledAddonPackIds }
+      val customAudioTracks = linkedAudioDao?.getCustomAudioTracksForProjectSnapshot(projectId).orEmpty()
+      val audioAssignments = linkedAudioDao?.getAssignmentsForProjectSnapshot(projectId).orEmpty()
 
       val root = JSONObject().apply {
-        put("schemaVersion", 6)
-        put("format", "pokefusion_studio_project_v6")
+        put("schemaVersion", 9)
+        put("format", "pokefusion_studio_project_v9")
         put("exportedAtMs", System.currentTimeMillis())
 
         put(
@@ -376,6 +398,95 @@ class LocalStudioProjectRepository(
             }
           )
         }
+
+        val linkedArray = JSONArray()
+        linkedAssets.forEach { la ->
+          linkedArray.put(
+            JSONObject().apply {
+              put("id", la.id)
+              put("dexNumber", la.dexNumber)
+              put("displayName", la.displayName)
+              put("assetType", la.assetType)
+              put("source", la.source)
+              put("urlOrUri", la.urlOrUri)
+              put("sourcePageUrl", la.sourcePageUrl)
+              put("eraTag", la.eraTag)
+              put("variantTag", la.variantTag)
+              put("gridW", la.gridW)
+              put("gridH", la.gridH)
+              put("offsetX", la.offsetX)
+              put("offsetY", la.offsetY)
+              put("paddingX", la.paddingX)
+              put("paddingY", la.paddingY)
+              put("sliceCol", la.sliceCol)
+              put("sliceRow", la.sliceRow)
+              put("notes", la.notes)
+              put("updatedAtEpochMs", la.updatedAtEpochMs)
+            }
+          )
+        }
+        put("linkedAssetReferences", linkedArray)
+
+        val enabledAddonsArray = JSONArray()
+        enabledAddonPackIds.forEach { enabledAddonsArray.put(it) }
+        put("enabledAddonPackIds", enabledAddonsArray)
+
+        val customPacksArray = JSONArray()
+        exportedCustomPacks.forEach { pack ->
+          customPacksArray.put(
+            JSONObject().apply {
+              put("packId", pack.packId)
+              put("name", pack.name)
+              put("styleEra", pack.styleEra)
+              put("sourceCategory", pack.sourceCategory)
+              put("description", pack.description)
+              put("assetCount", pack.assetCount)
+              put("isBuiltInCatalog", pack.isBuiltInCatalog)
+              put("rootTreeUri", pack.rootTreeUri)
+              put("manifestJson", pack.manifestJson)
+              put("accentHex", pack.accentHex)
+              put("updatedAtEpochMs", pack.updatedAtEpochMs)
+            }
+          )
+        }
+        put("customAddonPacks", customPacksArray)
+
+        val customAudioArray = JSONArray()
+        customAudioTracks.forEach { track ->
+          customAudioArray.put(
+            JSONObject().apply {
+              put("trackId", track.trackId)
+              put("title", track.title)
+              put("eraTag", track.eraTag)
+              put("contextTag", track.contextTag)
+              put("sourceCategory", track.sourceCategory)
+              put("streamUrlOrUri", track.streamUrlOrUri)
+              put("sourcePageUrl", track.sourcePageUrl)
+              put("fallbackDspThemeId", track.fallbackDspThemeId)
+              put("addonPackId", track.addonPackId)
+              put("bpm", track.bpm)
+              put("accentHex", track.accentHex)
+              put("notes", track.notes)
+              put("updatedAtEpochMs", track.updatedAtEpochMs)
+            }
+          )
+        }
+        put("customAudioTracks", customAudioArray)
+
+        val audioAssignmentsArray = JSONArray()
+        audioAssignments.forEach { assign ->
+          audioAssignmentsArray.put(
+            JSONObject().apply {
+              put("slotKey", assign.slotKey)
+              put("trackId", assign.trackId)
+              put("trackTitle", assign.trackTitle)
+              put("preferredEngineMode", assign.preferredEngineMode)
+              put("fallbackDspThemeId", assign.fallbackDspThemeId)
+              put("updatedAtEpochMs", assign.updatedAtEpochMs)
+            }
+          )
+        }
+        put("audioAssignments", audioAssignmentsArray)
       }
       root.toString(2)
     }
@@ -578,6 +689,135 @@ class LocalStudioProjectRepository(
             updatedAtEpochMs = now,
           )
         )
+      }
+
+      // Room v7 linked_asset_references import (gracefully skipped for backward-compatible v4/v5/v6 JSON bundles)
+      val linkedArr = root.optJSONArray("linkedAssetReferences")
+      if (linkedAssetDao != null && linkedArr != null && linkedArr.length() > 0) {
+        val refs = (0 until linkedArr.length()).map { idx ->
+          val o = linkedArr.getJSONObject(idx)
+          val baseId = o.optString("id", "linked_${idx + 1}").trim().ifEmpty { "linked_${idx + 1}" }
+          LinkedAssetReferenceEntity(
+            id = "${targetProjectId}_$baseId",
+            projectId = targetProjectId,
+            dexNumber = o.optInt("dexNumber", 25).coerceIn(0, 1025),
+            displayName = o.optString("displayName", "Linked Reference").trim().take(120),
+            assetType = o.optString("assetType", "SPRITE_2D"),
+            source = o.optString("source", "POKEAPI_OFFICIAL"),
+            urlOrUri = o.optString("urlOrUri", ""),
+            sourcePageUrl = o.optString("sourcePageUrl", ""),
+            eraTag = o.optString("eraTag", ""),
+            variantTag = o.optString("variantTag", ""),
+            gridW = o.optInt("gridW", 32).coerceIn(8, 256),
+            gridH = o.optInt("gridH", 32).coerceIn(8, 256),
+            offsetX = o.optInt("offsetX", 0).coerceAtLeast(0),
+            offsetY = o.optInt("offsetY", 0).coerceAtLeast(0),
+            paddingX = o.optInt("paddingX", 0).coerceIn(0, 64),
+            paddingY = o.optInt("paddingY", 0).coerceIn(0, 64),
+            sliceCol = o.optInt("sliceCol", 0).coerceAtLeast(0),
+            sliceRow = o.optInt("sliceRow", 0).coerceAtLeast(0),
+            notes = o.optString("notes", "").take(240),
+            updatedAtEpochMs = now,
+          )
+        }
+        linkedAssetDao.upsertLinkedAssets(refs)
+      }
+
+      // Room v8 opt-in Add-On Packs import (gracefully skipped for backward-compatible v4/v5/v6/v7 bundles;
+      // zero packs enabled unless explicitly listed in enabledAddonPackIds!)
+      val customPacksArr = root.optJSONArray("customAddonPacks")
+      if (addonPackDao != null && customPacksArr != null && customPacksArr.length() > 0) {
+        val packsToRestore = (0 until customPacksArr.length()).mapNotNull { idx ->
+          val o = customPacksArr.optJSONObject(idx) ?: return@mapNotNull null
+          val packId = o.optString("packId", "").trim()
+          if (packId.isEmpty()) return@mapNotNull null
+          StudioAddonPackEntity(
+            packId = packId,
+            name = o.optString("name", "Imported Add-On Pack").trim().take(80),
+            styleEra = o.optString("styleEra", "Multi-Era").trim().take(24),
+            sourceCategory = o.optString("sourceCategory", "USER_SAF_PACK"),
+            description = o.optString("description", "").take(320),
+            assetCount = o.optInt("assetCount", 0).coerceAtLeast(0),
+            isBuiltInCatalog = o.optBoolean("isBuiltInCatalog", false),
+            rootTreeUri = o.optString("rootTreeUri", ""),
+            manifestJson = o.optString("manifestJson", "[]"),
+            accentHex = o.optString("accentHex", "#A855F7"),
+            updatedAtEpochMs = o.optLong("updatedAtEpochMs", now),
+          )
+        }
+        if (packsToRestore.isNotEmpty()) {
+          addonPackDao.upsertAddonPacks(packsToRestore)
+        }
+      }
+
+      val enabledAddonsArr = root.optJSONArray("enabledAddonPackIds")
+      if (addonPackDao != null && enabledAddonsArr != null && enabledAddonsArr.length() > 0) {
+        val bindings = (0 until enabledAddonsArr.length()).mapNotNull { idx ->
+          val packId = enabledAddonsArr.optString(idx, "").trim()
+          if (packId.isEmpty()) return@mapNotNull null
+          ProjectEnabledAddonEntity(
+            projectId = targetProjectId,
+            packId = packId,
+            enabled = true,
+            updatedAtEpochMs = now,
+          )
+        }
+        if (bindings.isNotEmpty()) {
+          addonPackDao.upsertProjectEnabledAddons(bindings)
+        }
+      }
+
+      // Room v9 custom audio tracks & region/battle audio assignments import (gracefully skipped for v4..v8 bundles)
+      val customAudioArr = root.optJSONArray("customAudioTracks")
+      val trackIdRemap = linkedMapOf<String, String>()
+      if (linkedAudioDao != null && customAudioArr != null && customAudioArr.length() > 0) {
+        val tracksToRestore = (0 until customAudioArr.length()).mapNotNull { idx ->
+          val o = customAudioArr.optJSONObject(idx) ?: return@mapNotNull null
+          val rawTrackId = o.optString("trackId", "audio_${idx + 1}").trim().ifEmpty { "audio_${idx + 1}" }
+          val scopedTrackId = if (rawTrackId.startsWith("${targetProjectId}_")) rawTrackId else "${targetProjectId}_$rawTrackId"
+          trackIdRemap[rawTrackId] = scopedTrackId
+          LinkedAudioTrackEntity(
+            trackId = scopedTrackId,
+            projectId = targetProjectId,
+            title = o.optString("title", "Imported Audio Track").trim().take(120),
+            eraTag = o.optString("eraTag", "Local SAF").take(40),
+            contextTag = o.optString("contextTag", "ROUTE_OVERWORLD").take(40),
+            sourceCategory = o.optString("sourceCategory", "USER_SAF_AUDIO").take(40),
+            streamUrlOrUri = o.optString("streamUrlOrUri", ""),
+            sourcePageUrl = o.optString("sourcePageUrl", ""),
+            fallbackDspThemeId = o.optString("fallbackDspThemeId", "prism_title"),
+            addonPackId = o.optString("addonPackId", ""),
+            bpm = o.optInt("bpm", 128).coerceIn(60, 240),
+            accentHex = o.optString("accentHex", "#00F5D4"),
+            notes = o.optString("notes", "").take(240),
+            updatedAtEpochMs = o.optLong("updatedAtEpochMs", now),
+          )
+        }
+        if (tracksToRestore.isNotEmpty()) {
+          linkedAudioDao.upsertAudioTracks(tracksToRestore)
+        }
+      }
+
+      val audioAssignArr = root.optJSONArray("audioAssignments")
+      if (linkedAudioDao != null && audioAssignArr != null && audioAssignArr.length() > 0) {
+        val assignmentsToRestore = (0 until audioAssignArr.length()).mapNotNull { idx ->
+          val o = audioAssignArr.optJSONObject(idx) ?: return@mapNotNull null
+          val slotKey = o.optString("slotKey", "").trim()
+          val rawTrackId = o.optString("trackId", "").trim()
+          if (slotKey.isEmpty() || rawTrackId.isEmpty()) return@mapNotNull null
+          ProjectAudioAssignmentEntity(
+            projectId = targetProjectId,
+            slotKey = slotKey,
+            trackId = trackIdRemap[rawTrackId] ?: rawTrackId,
+            trackTitle = o.optString("trackTitle", "Assigned Track").take(120),
+            preferredEngineMode = o.optString("preferredEngineMode", "LINKED_OFFICIAL_CUSTOM"),
+            fallbackDspThemeId = o.optString("fallbackDspThemeId", "prism_title"),
+            updatedAtEpochMs = o.optLong("updatedAtEpochMs", now),
+          )
+        }
+        if (assignmentsToRestore.isNotEmpty()) {
+          linkedAudioDao.upsertAssignments(assignmentsToRestore)
+        }
       }
 
       importedProject

@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -77,9 +78,25 @@ import androidx.compose.ui.unit.dp
 import com.example.data.local.NativePokemonEntity
 import com.example.data.local.SavedSpriteEntity
 import com.example.engine.SpritePixelMatrixEngine
+import androidx.compose.material.icons.filled.Collections
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Compare
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import com.example.engine.ConvergedVisualParams
 import com.example.ui.SpriteEditTarget
 import com.example.ui.SpriteEditorUiState
 import com.example.ui.SpriteToolMode
+import com.example.ui.shaders.omniDisplayPostEffect
 import com.example.ui.theme.CyberCyan
 import com.example.ui.theme.ElectricCrimson
 import com.example.ui.theme.SgbEmerald
@@ -128,6 +145,17 @@ fun SpriteEditorSection(
   onLoadSavedSprite: (SavedSpriteEntity) -> Unit,
   onDeleteSavedSprite: (String) -> Unit,
   onApplyPaletteToSpecies: (String, String) -> Unit,
+  convergedVisuals: ConvergedVisualParams? = null,
+  onOpenLinkedAssetBrowser: () -> Unit = {},
+  onOpenSpriteSheetSlicer: () -> Unit = {},
+  onToggleOnionSkin: () -> Unit = {},
+  onUpdateOnionSkinOpacity: (Float) -> Unit = {},
+  onNudgeOnionSkin: (Int, Int) -> Unit = { _, _ -> },
+  onResetOnionSkinNudge: () -> Unit = {},
+  onClearReference: () -> Unit = {},
+  onSampleReferencePaletteOnly: () -> Unit = {},
+  onSampleReferencePaletteAndPixels: () -> Unit = {},
+  onToggleSideBySidePreview: () -> Unit = {},
 ) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
@@ -280,7 +308,26 @@ fun SpriteEditorSection(
             )
           }
 
-          Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+          Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            OutlinedButton(
+              onClick = onOpenLinkedAssetBrowser,
+              modifier = Modifier.testTag("sprite_load_linked_ref_button"),
+            ) {
+              Icon(Icons.Default.Collections, contentDescription = null, modifier = Modifier.size(16.dp), tint = SuperFxGold)
+              Spacer(modifier = Modifier.width(4.dp))
+              Text("Linked Ref", color = SuperFxGold)
+            }
+            OutlinedButton(
+              onClick = onOpenSpriteSheetSlicer,
+              modifier = Modifier.testTag("sprite_open_sheet_slicer_button"),
+            ) {
+              Icon(Icons.Default.GridOn, contentDescription = null, modifier = Modifier.size(16.dp), tint = SgbEmerald)
+              Spacer(modifier = Modifier.width(4.dp))
+              Text("Slicer", color = SgbEmerald)
+            }
             OutlinedButton(
               onClick = {
                 onLoadActiveSpeciesSeed()
@@ -419,6 +466,9 @@ fun SpriteEditorSection(
             .background(Color(0xFF070B14))
             .border(1.5.dp, CyberCyan.copy(alpha = 0.55f), RoundedCornerShape(12.dp)),
         ) {
+          val refImageBitmap = remember(editorState.referenceBitmap) {
+            editorState.referenceBitmap?.asImageBitmap()
+          }
           Canvas(
             modifier = Modifier
               .matchParentSize()
@@ -444,6 +494,21 @@ fun SpriteEditorSection(
                 }
               },
           ) {
+            // Onion-Skin / Ghost Trace Reference Underlay behind the 16x16 pixel grid
+            if (editorState.onionSkinEnabled && refImageBitmap != null && editorState.onionSkinOpacity > 0.01f) {
+              val cellW = size.width / SpritePixelMatrixEngine.GRID_SIZE
+              val cellH = size.height / SpritePixelMatrixEngine.GRID_SIZE
+              val dx = (editorState.onionSkinNudgeX * cellW).toInt()
+              val dy = (editorState.onionSkinNudgeY * cellH).toInt()
+              drawImage(
+                image = refImageBitmap,
+                dstOffset = IntOffset(dx, dy),
+                dstSize = IntSize(size.width.toInt().coerceAtLeast(1), size.height.toInt().coerceAtLeast(1)),
+                alpha = editorState.onionSkinOpacity.coerceIn(0f, 1f),
+                filterQuality = FilterQuality.None,
+              )
+            }
+
             drawIndexedSprite(
               pixels = editorState.currentFrame,
               palette = editorState.paletteArgb,
@@ -456,6 +521,220 @@ fun SpriteEditorSection(
                 end = androidx.compose.ui.geometry.Offset(size.width / 2f, size.height),
                 strokeWidth = 2f,
               )
+            }
+          }
+        }
+
+        // Reference Ghost Trace, 1-Tap Sampler & Side-by-Side Live Hardware Preview Panel
+        if (editorState.referenceBitmap != null) {
+          Column(
+            modifier = Modifier
+              .fillMaxWidth()
+              .clip(RoundedCornerShape(12.dp))
+              .background(StudioSurfaceDark)
+              .border(1.dp, SuperFxGold.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+              .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Column(modifier = Modifier.weight(1f)) {
+                Text(
+                  text = "LINKED REFERENCE TRACE & 1-TAP SAMPLER",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = SuperFxGold,
+                  fontWeight = FontWeight.Bold,
+                )
+                Text(
+                  text = editorState.referenceLabel.ifBlank { "Loaded Linked Reference" },
+                  style = MaterialTheme.typography.labelMedium,
+                  color = StudioTextPrimary,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
+              IconButton(
+                onClick = onToggleOnionSkin,
+                modifier = Modifier.testTag("sprite_toggle_onion_skin_button"),
+              ) {
+                Icon(
+                  imageVector = if (editorState.onionSkinEnabled) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                  contentDescription = "Toggle Onion-Skin Reference",
+                  tint = if (editorState.onionSkinEnabled) CyberCyan else StudioTextSecondary,
+                )
+              }
+              IconButton(
+                onClick = onClearReference,
+                modifier = Modifier.testTag("sprite_clear_ref_button"),
+              ) {
+                Icon(Icons.Default.Close, contentDescription = "Clear Reference", tint = ElectricCrimson)
+              }
+            }
+
+            // Onion-Skin Opacity Slider (0-100%)
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Text(
+                text = "Ghost ${(editorState.onionSkinOpacity * 100).toInt()}%",
+                style = MaterialTheme.typography.labelSmall,
+                color = CyberCyan,
+              )
+              Slider(
+                value = editorState.onionSkinOpacity,
+                onValueChange = onUpdateOnionSkinOpacity,
+                valueRange = 0f..1f,
+                colors = SliderDefaults.colors(
+                  thumbColor = CyberCyan,
+                  activeTrackColor = CyberCyan,
+                ),
+                modifier = Modifier
+                  .weight(1f)
+                  .testTag("sprite_onion_opacity_slider"),
+              )
+            }
+
+            // X/Y Nudge Controls + Side-by-Side Toggle
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+              horizontalArrangement = Arrangement.spacedBy(4.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Text(
+                text = "Nudge (${editorState.onionSkinNudgeX}, ${editorState.onionSkinNudgeY}):",
+                style = MaterialTheme.typography.labelSmall,
+                color = StudioTextSecondary,
+              )
+              IconButton(onClick = { onNudgeOnionSkin(-1, 0) }, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Default.KeyboardArrowLeft, contentDescription = "Nudge Left", tint = CyberCyan)
+              }
+              IconButton(onClick = { onNudgeOnionSkin(1, 0) }, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Default.KeyboardArrowRight, contentDescription = "Nudge Right", tint = CyberCyan)
+              }
+              IconButton(onClick = { onNudgeOnionSkin(0, -1) }, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Nudge Up", tint = CyberCyan)
+              }
+              IconButton(onClick = { onNudgeOnionSkin(0, 1) }, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Nudge Down", tint = CyberCyan)
+              }
+              OutlinedButton(onClick = onResetOnionSkinNudge) {
+                Text("0,0", style = MaterialTheme.typography.labelSmall)
+              }
+              FilterChip(
+                selected = editorState.showSideBySidePreview,
+                onClick = onToggleSideBySidePreview,
+                leadingIcon = { Icon(Icons.Default.Compare, contentDescription = null, modifier = Modifier.size(14.dp)) },
+                label = { Text("Live Compare", style = MaterialTheme.typography.labelSmall) },
+              )
+            }
+
+            // 1-Tap Palette & Pixel Sampler Buttons
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              OutlinedButton(
+                onClick = onSampleReferencePaletteOnly,
+                modifier = Modifier
+                  .weight(1f)
+                  .testTag("sprite_sample_ref_palette_button"),
+              ) {
+                Icon(Icons.Default.Palette, contentDescription = null, modifier = Modifier.size(15.dp), tint = SuperFxGold)
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Sample Palette", style = MaterialTheme.typography.labelSmall, color = SuperFxGold)
+              }
+              Button(
+                onClick = onSampleReferencePaletteAndPixels,
+                colors = ButtonDefaults.buttonColors(containerColor = SgbEmerald, contentColor = StudioDeepNavy),
+                modifier = Modifier
+                  .weight(1f)
+                  .testTag("sprite_sample_ref_pixels_button"),
+              ) {
+                Icon(Icons.Default.Brush, contentDescription = null, modifier = Modifier.size(15.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Sample Palette + Pixels", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+              }
+            }
+
+            // Side-by-Side Live Preview (Linked Reference vs Edited Sprite under Active Hardware Shader)
+            if (editorState.showSideBySidePreview) {
+              val refThumb = remember(editorState.referenceBitmap) { editorState.referenceBitmap.asImageBitmap() }
+              val editedThumb = remember(editorState.renderedPreviewBitmap, editorState.activeFrameIndex, editorState.paletteArgb) {
+                (editorState.renderedPreviewBitmap ?: SpritePixelMatrixEngine.renderFrameToBitmap(
+                  editorState.currentFrame,
+                  editorState.paletteArgb,
+                  scale = 4,
+                )).asImageBitmap()
+              }
+              Row(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .clip(RoundedCornerShape(10.dp))
+                  .background(StudioDeepNavy)
+                  .border(1.dp, StudioBorderDark, RoundedCornerShape(10.dp))
+                  .padding(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Column(
+                  modifier = Modifier.weight(1f),
+                  horizontalAlignment = Alignment.CenterHorizontally,
+                  verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                  Text("LINKED REFERENCE", style = MaterialTheme.typography.labelSmall, color = SuperFxGold, fontWeight = FontWeight.Bold)
+                  Image(
+                    bitmap = refThumb,
+                    contentDescription = "Linked Reference Preview",
+                    filterQuality = FilterQuality.None,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                      .size(84.dp)
+                      .clip(RoundedCornerShape(8.dp))
+                      .background(Color(0xFF070B14)),
+                  )
+                }
+
+                Column(
+                  modifier = Modifier.weight(1f),
+                  horizontalAlignment = Alignment.CenterHorizontally,
+                  verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                  Text(
+                    text = if (convergedVisuals != null) "EDITED + HW SHADER" else "EDITED 16×16",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = CyberCyan,
+                    fontWeight = FontWeight.Bold,
+                  )
+                  val shaderMod = if (convergedVisuals != null) {
+                    Modifier.omniDisplayPostEffect(visuals = convergedVisuals)
+                  } else {
+                    Modifier
+                  }
+                  Box(
+                    modifier = Modifier
+                      .size(84.dp)
+                      .clip(RoundedCornerShape(8.dp))
+                      .background(Color(0xFF070B14))
+                      .then(shaderMod),
+                    contentAlignment = Alignment.Center,
+                  ) {
+                    Image(
+                      bitmap = editedThumb,
+                      contentDescription = "Edited Sprite Live Hardware Preview",
+                      filterQuality = FilterQuality.None,
+                      contentScale = ContentScale.Fit,
+                      modifier = Modifier.fillMaxSize(),
+                    )
+                  }
+                }
+              }
             }
           }
         }

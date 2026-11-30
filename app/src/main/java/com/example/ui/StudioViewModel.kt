@@ -13,17 +13,26 @@ import com.example.data.local.EncyclopediaEntryEntity
 import com.example.data.local.EncyclopediaSeedCatalog
 import com.example.data.local.EncyclopediaSourceStatusEntity
 import com.example.data.local.FranchiseEncyclopediaAndResourceRepository
+import com.example.data.local.LinkedAssetDao
+import com.example.data.local.LinkedAssetReferenceEntity
+import com.example.data.local.LinkedAudioDao
+import com.example.data.local.LinkedAudioTrackEntity
 import com.example.data.local.NationalAtlasIndex
 import com.example.data.local.NativeFranchiseCatalogRepository
 import com.example.data.local.NativePokemonEntity
+import com.example.data.local.ProjectAudioAssignmentEntity
+import com.example.data.local.ProjectEnabledAddonEntity
 import com.example.data.local.ResourceCategory
 import com.example.data.local.SavedMapEntity
 import com.example.data.local.SavedSpriteEntity
 import com.example.data.local.SideModeRecordEntity
+import com.example.data.local.StudioAddonPackDao
+import com.example.data.local.StudioAddonPackEntity
 import com.example.data.local.StudioItemCatalog
 import com.example.data.local.StudioItemEntity
 import com.example.data.local.StudioPersistenceDao
 import com.example.data.local.StudioResourceEntity
+import com.example.data.remote.StudioImageLoaderProvider
 import com.example.data.model.AssetCategory
 import com.example.data.model.CharacterMixMode
 import com.example.data.model.ConsoleFusionConfig
@@ -35,6 +44,7 @@ import com.example.data.model.MasterDisciplineMode
 import com.example.data.repository.LocalStudioProjectRepository
 import com.example.engine.AmbientBedType
 import com.example.engine.AudioConvergenceSolver
+import com.example.engine.AudioPlaybackEngineMode
 import com.example.engine.BattleGimmickMode
 import com.example.engine.BattleMoveSpec
 import com.example.engine.BattleTowerEngine
@@ -52,13 +62,21 @@ import com.example.engine.HardwareConvergenceSolver
 import com.example.engine.HardwarePlatformSpec
 import com.example.engine.HardwareRuntimePreset
 import com.example.engine.HardwareRuntimePresetCatalog
+import com.example.engine.HybridStudioAudioBridge
 import com.example.engine.LentalSnapEngine
+import com.example.engine.LinkedAssetCatalogEntry
+import com.example.engine.LinkedAssetSource
+import com.example.engine.LinkedAssetType
+import com.example.engine.LinkedAudioTrackSpec
+import com.example.engine.LinkedPokemonAssetCatalog
+import com.example.engine.LinkedPokemonAudioCatalog
 import com.example.engine.MasterCanonTemplateCatalog
 import com.example.engine.MoveDirection
 import com.example.engine.MysteryRiftEngine
 import com.example.engine.MysteryRiftState
 import com.example.engine.OmniHardwareAudioEngine
 import com.example.engine.PoiInteractionKind
+import com.example.engine.PokemonCryPlaybackMode
 import com.example.engine.PokemonType
 import com.example.engine.PrismContestEngine
 import com.example.engine.PrismContestState
@@ -70,8 +88,12 @@ import com.example.engine.RegionPointOfInterest
 import com.example.engine.SideModeType
 import com.example.engine.SideModesSessionState
 import com.example.engine.SpritePixelMatrixEngine
+import com.example.engine.SpriteSheetSliceConfig
+import com.example.engine.SpriteSheetSlicerEngine
 import com.example.engine.StatStages
 import com.example.engine.StatusCondition
+import com.example.engine.StudioAddonAssetEntry
+import com.example.engine.StudioAddonPackCatalog
 import com.example.engine.StudioSfxType
 import com.example.engine.TerrainCondition
 import com.example.engine.TimeOfDayCycle
@@ -179,8 +201,13 @@ class StudioViewModel(
   private val encyclopediaAndResourceRepository: FranchiseEncyclopediaAndResourceRepository,
   private val persistenceDao: StudioPersistenceDao,
   private val customTrainerDao: CustomTrainerDao? = null,
+  private val linkedAssetDao: LinkedAssetDao? = null,
+  private val addonPackDao: StudioAddonPackDao? = null,
+  private val linkedAudioDao: LinkedAudioDao? = null,
   private val audioEngine: OmniHardwareAudioEngine = OmniHardwareAudioEngine(),
 ) : ViewModel() {
+
+  private val hybridAudioBridge = HybridStudioAudioBridge(audioEngine)
 
   private val _activeTab = MutableStateFlow(StudioWorkspaceTab.FUSION_ENGINE)
   val activeTab: StateFlow<StudioWorkspaceTab> = _activeTab.asStateFlow()
@@ -195,11 +222,31 @@ class StudioViewModel(
   private val _viewportInspectsTrainer = MutableStateFlow(false)
   val viewportInspectsTrainer: StateFlow<Boolean> = _viewportInspectsTrainer.asStateFlow()
 
+  private val _viewportCompareMode = MutableStateFlow(ViewportCompareMode.PROCEDURAL_ONLY)
+  val viewportCompareMode: StateFlow<ViewportCompareMode> = _viewportCompareMode.asStateFlow()
+
+  private val _splitOverlayFraction = MutableStateFlow(0.50f)
+  val splitOverlayFraction: StateFlow<Float> = _splitOverlayFraction.asStateFlow()
+
+  private val _activeLinkedReference = MutableStateFlow<LinkedAssetCatalogEntry?>(null)
+  val activeLinkedReference: StateFlow<LinkedAssetCatalogEntry?> = _activeLinkedReference.asStateFlow()
+
+  private val _activeLinkedReferenceBitmap = MutableStateFlow<Bitmap?>(null)
+  val activeLinkedReferenceBitmap: StateFlow<Bitmap?> = _activeLinkedReferenceBitmap.asStateFlow()
+
   private val _compiledRoms = MutableStateFlow<List<PrismRomCartridge>>(emptyList())
   val compiledRoms: StateFlow<List<PrismRomCartridge>> = _compiledRoms.asStateFlow()
 
   val customTrainers: StateFlow<List<CustomTrainerEntity>> =
     (customTrainerDao?.observeAllCustomTrainers() ?: flowOf(emptyList()))
+      .stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000L),
+        initialValue = emptyList(),
+      )
+
+  val linkedAssets: StateFlow<List<LinkedAssetReferenceEntity>> =
+    (linkedAssetDao?.observeAllLinkedAssets() ?: flowOf(emptyList()))
       .stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000L),
@@ -239,6 +286,72 @@ class StudioViewModel(
 
   private val _activeProjectId = MutableStateFlow<String?>(null)
   val activeProjectId: StateFlow<String?> = _activeProjectId.asStateFlow()
+
+  private val _openResourceManagerToAddons = MutableStateFlow(false)
+  val openResourceManagerToAddons: StateFlow<Boolean> = _openResourceManagerToAddons.asStateFlow()
+
+  private val _openResourceManagerToAudioLibrary = MutableStateFlow(false)
+  val openResourceManagerToAudioLibrary: StateFlow<Boolean> = _openResourceManagerToAudioLibrary.asStateFlow()
+
+  val allAddonPacks: StateFlow<List<StudioAddonPackEntity>> =
+    (addonPackDao?.observeAllAddonPacks() ?: flowOf(StudioAddonPackCatalog.builtInPackEntities))
+      .map { stored -> stored.ifEmpty { StudioAddonPackCatalog.builtInPackEntities } }
+      .stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000L),
+        initialValue = StudioAddonPackCatalog.builtInPackEntities,
+      )
+
+  val enabledAddonPackIds: StateFlow<Set<String>> =
+    _activeProjectId
+      .flatMapLatest { projId ->
+        val key = projId?.takeIf { it.isNotBlank() } ?: DEFAULT_LOCAL_PROJECT_KEY
+        addonPackDao?.observeEnabledAddonsForProject(key) ?: flowOf(emptyList())
+      }
+      .map { rows -> rows.filter { it.enabled }.map { it.packId }.toSet() }
+      .stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000L),
+        initialValue = emptySet(),
+      )
+
+  val enabledAddonAssets: StateFlow<List<StudioAddonAssetEntry>> =
+    combine(allAddonPacks, enabledAddonPackIds) { packs, enabledIds ->
+      StudioAddonPackCatalog.resolveEnabledAddonAssets(packs, enabledIds)
+    }.stateIn(
+      scope = viewModelScope,
+      started = SharingStarted.WhileSubscribed(5000L),
+      initialValue = emptyList(),
+    )
+
+  val customAudioTracks: StateFlow<List<LinkedAudioTrackEntity>> =
+    (linkedAudioDao?.observeAllCustomAudioTracks() ?: flowOf(emptyList()))
+      .stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000L),
+        initialValue = emptyList(),
+      )
+
+  val projectAudioAssignments: StateFlow<List<ProjectAudioAssignmentEntity>> =
+    _activeProjectId
+      .flatMapLatest { projId ->
+        val key = projId?.takeIf { it.isNotBlank() } ?: DEFAULT_LOCAL_PROJECT_KEY
+        linkedAudioDao?.observeAssignmentsForProject(key) ?: flowOf(emptyList())
+      }
+      .stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000L),
+        initialValue = emptyList(),
+      )
+
+  val visibleAudioLibraryTracks: StateFlow<List<LinkedAudioTrackSpec>> =
+    combine(customAudioTracks, enabledAddonPackIds) { customTracks, enabledAddons ->
+      LinkedPokemonAudioCatalog.resolveVisibleLibraryTracks(customTracks, enabledAddons)
+    }.stateIn(
+      scope = viewModelScope,
+      started = SharingStarted.WhileSubscribed(5000L),
+      initialValue = LinkedPokemonAudioCatalog.corePokemonAudioTracks,
+    )
 
   private val _hasUnsavedChanges = MutableStateFlow(false)
   val hasUnsavedChanges: StateFlow<Boolean> = _hasUnsavedChanges.asStateFlow()
@@ -529,6 +642,15 @@ class StudioViewModel(
       // 1d. Hydrate compiled standalone `.prismrom` cartridge library
       _compiledRoms.value = PrismRomPackageEngine.listCompiledRoms(appContext)
 
+      // 1e. Seed built-in Opt-In Add-On Pack catalog definitions (strictly DISABLED by default on all projects)
+      addonPackDao?.let { dao ->
+        val existingIds = dao.getAllAddonPacksSnapshot().map { it.packId }.toSet()
+        val missingBuiltIns = StudioAddonPackCatalog.builtInPackEntities.filter { it.packId !in existingIds }
+        if (missingBuiltIns.isNotEmpty()) {
+          dao.upsertAddonPacks(missingBuiltIns)
+        }
+      }
+
       // 2. Load & persist all 156 hardware profiles
       val specs = UniversalHardwareRegistry.loadFromAssets(appContext)
       if (persistenceDao.countHardwareProfiles() < specs.size) {
@@ -712,7 +834,7 @@ class StudioViewModel(
     hardwareTourJob?.cancel()
     hardwareTourJob = null
     _hardwareRegistryState.update { it.copy(isHardwareTourActive = false, hardwareTourStepLabel = "") }
-    audioEngine.stopBgmImmediate()
+    hybridAudioBridge.stopAllPlayback()
     _audioConsoleState.update { it.copy(isBgmPlaying = false) }
   }
 
@@ -720,7 +842,7 @@ class StudioViewModel(
     super.onCleared()
     hardwareTourJob?.cancel()
     hardwareTourJob = null
-    audioEngine.releaseAll()
+    hybridAudioBridge.release()
   }
 
   fun refreshStudioNow() {
@@ -1072,28 +1194,127 @@ class StudioViewModel(
 
   fun toggleAudioMute() {
     val newMuted = !_audioConsoleState.value.isMuted
-    audioEngine.setMuted(newMuted)
+    hybridAudioBridge.setMuted(newMuted)
     _audioConsoleState.update { it.copy(isMuted = newMuted) }
   }
 
   fun setAudioMasterVolume(volume: Float) {
     val clamped = volume.coerceIn(0f, 1f)
-    audioEngine.setMasterVolume(clamped)
+    hybridAudioBridge.setMasterVolume(clamped)
     _audioConsoleState.update { it.copy(masterVolume = clamped) }
+  }
+
+  fun setAudioPlaybackEngineMode(mode: AudioPlaybackEngineMode) {
+    val prev = _audioConsoleState.value
+    _audioConsoleState.update {
+      it.copy(
+        playbackEngineMode = mode,
+        usedOfflineDspFallback = false,
+        activeAudioStatusLabel = if (mode == AudioPlaybackEngineMode.DSP_OMNI_HARDWARE) {
+          "Omni-Hardware 44.1kHz 64-Step DSP (${it.activeBgmTheme.displayName})"
+        } else {
+          "Linked Official / Custom A/B Mode"
+        },
+      )
+    }
+    audioEngine.playSfx(StudioSfxType.UI_HOVER)
+    if (prev.isBgmPlaying) {
+      val activeTrack = prev.activeLinkedTrackId?.let { id ->
+        LinkedPokemonAudioCatalog.findTrackById(id, customAudioTracks.value, enabledAddonPackIds.value)
+      }
+      if (activeTrack != null) {
+        playLinkedAudioTrack(activeTrack, overrideMode = mode)
+      } else {
+        playBgmTheme(prev.activeBgmTheme)
+      }
+    }
+  }
+
+  fun setCryPlaybackMode(mode: PokemonCryPlaybackMode) {
+    _audioConsoleState.update { it.copy(cryPlaybackMode = mode) }
+    audioEngine.playSfx(StudioSfxType.UI_HOVER)
   }
 
   fun playBgmTheme(theme: BgmThemeId) {
     val dyn = computeDynamicAudioState()
+    hybridAudioBridge.stopAllBgm()
     audioEngine.playBgm(theme, dyn)
     _audioConsoleState.update {
       it.copy(
         isBgmPlaying = true,
         activeBgmTheme = theme,
+        activeLinkedTrackId = null,
+        activeLinkedTrackTitle = "",
+        activeAudioStatusLabel = "Omni-Hardware 44.1kHz DSP • ${theme.palette.label} (${theme.bpm.toInt()} BPM)",
+        usedOfflineDspFallback = false,
         activeAmbientBed = dyn.ambientBed,
         lowHpUrgencyActive = dyn.lowHpUrgency,
         bossClimaxActive = dyn.bossFinalAceClimax,
       )
     }
+  }
+
+  fun playLinkedAudioTrack(
+    track: LinkedAudioTrackSpec,
+    overrideMode: AudioPlaybackEngineMode? = null,
+  ) {
+    val current = _audioConsoleState.value
+    if (overrideMode == null && current.isBgmPlaying && current.activeLinkedTrackId == track.trackId) {
+      stopBgm()
+      return
+    }
+    val mode = overrideMode ?: current.playbackEngineMode
+    val dyn = computeDynamicAudioState()
+    _audioConsoleState.update {
+      it.copy(
+        isBgmPlaying = true,
+        activeBgmTheme = track.fallbackBgmThemeId,
+        activeLinkedTrackId = track.trackId,
+        activeLinkedTrackTitle = track.title,
+        activeAudioStatusLabel = "Loading ${track.title} (${mode.shortBadge})...",
+        usedOfflineDspFallback = false,
+        activeAmbientBed = dyn.ambientBed,
+        lowHpUrgencyActive = dyn.lowHpUrgency,
+        bossClimaxActive = dyn.bossFinalAceClimax,
+      )
+    }
+    hybridAudioBridge.playBgmTrack(
+      context = appContext,
+      track = track,
+      mode = mode,
+      dynamicState = dyn,
+    ) { outcome ->
+      _audioConsoleState.update {
+        it.copy(
+          isBgmPlaying = true,
+          activeBgmTheme = track.fallbackBgmThemeId,
+          activeLinkedTrackId = track.trackId,
+          activeLinkedTrackTitle = track.title,
+          activeAudioStatusLabel = outcome.statusMessage,
+          usedOfflineDspFallback = outcome.fellBackToDsp,
+        )
+      }
+    }
+  }
+
+  private fun playResolvedSlotOrFallbackTheme(
+    slotKey: String,
+    defaultTheme: BgmThemeId,
+  ) {
+    val assignment = projectAudioAssignments.value.firstOrNull { it.slotKey == slotKey }
+    if (assignment != null) {
+      val resolvedTrack = LinkedPokemonAudioCatalog.findTrackById(
+        trackId = assignment.trackId,
+        customTracks = customAudioTracks.value,
+        enabledAddonPackIds = enabledAddonPackIds.value,
+      )
+      if (resolvedTrack != null) {
+        val preferredMode = _audioConsoleState.value.playbackEngineMode
+        playLinkedAudioTrack(resolvedTrack, overrideMode = preferredMode)
+        return
+      }
+    }
+    playBgmTheme(defaultTheme)
   }
 
   fun toggleAmbientBed() {
@@ -1181,12 +1402,20 @@ class StudioViewModel(
     if (current.isBgmPlaying) {
       stopBgm()
     } else {
-      playBgmTheme(current.activeBgmTheme)
+      val activeTrack = current.activeLinkedTrackId?.let { id ->
+        LinkedPokemonAudioCatalog.findTrackById(id, customAudioTracks.value, enabledAddonPackIds.value)
+      }
+      if (activeTrack != null) {
+        playLinkedAudioTrack(activeTrack, overrideMode = current.playbackEngineMode)
+      } else {
+        val regionSlot = LinkedPokemonAudioCatalog.regionSlotKey(_gameTestState.value.activeRegionId)
+        playResolvedSlotOrFallbackTheme(regionSlot, current.activeBgmTheme)
+      }
     }
   }
 
   fun stopBgm() {
-    audioEngine.stopBgm()
+    hybridAudioBridge.stopAllBgm()
     _audioConsoleState.update { it.copy(isBgmPlaying = false) }
   }
 
@@ -1194,23 +1423,53 @@ class StudioViewModel(
     audioEngine.playSfx(type)
   }
 
-  fun playPokemonCry(pokemon: NativePokemonEntity) {
-    audioEngine.playPokemonCry(
+  fun playPokemonCry(
+    pokemon: NativePokemonEntity,
+    overrideMode: PokemonCryPlaybackMode? = null,
+  ) {
+    val mode = overrideMode ?: _audioConsoleState.value.cryPlaybackMode
+    hybridAudioBridge.playSpeciesCryAsync(
+      context = appContext,
       dexNumber = pokemon.dexNumber,
       primaryType = pokemon.primaryType,
       secondaryType = pokemon.secondaryType,
       baseHp = pokemon.baseHp,
       baseAtk = pokemon.baseAttack,
       baseSpe = pokemon.baseSpeed,
-    )
+      cryMode = mode,
+    ) { outcome ->
+      if (outcome.fellBackToDsp || mode != PokemonCryPlaybackMode.PROCEDURAL_DSP) {
+        _audioConsoleState.update {
+          it.copy(
+            activeAudioStatusLabel = outcome.statusMessage,
+            usedOfflineDspFallback = outcome.fellBackToDsp,
+          )
+        }
+      }
+    }
   }
 
-  fun playAtlasSpeciesCry(item: AtlasSpeciesIndexItem) {
-    audioEngine.playPokemonCry(
+  fun playAtlasSpeciesCry(
+    item: AtlasSpeciesIndexItem,
+    overrideMode: PokemonCryPlaybackMode? = null,
+  ) {
+    val mode = overrideMode ?: _audioConsoleState.value.cryPlaybackMode
+    hybridAudioBridge.playSpeciesCryAsync(
+      context = appContext,
       dexNumber = item.dexNumber,
       primaryType = item.primaryType,
       secondaryType = item.secondaryType,
-    )
+      cryMode = mode,
+    ) { outcome ->
+      if (outcome.fellBackToDsp || mode != PokemonCryPlaybackMode.PROCEDURAL_DSP) {
+        _audioConsoleState.update {
+          it.copy(
+            activeAudioStatusLabel = outcome.statusMessage,
+            usedOfflineDspFallback = outcome.fellBackToDsp,
+          )
+        }
+      }
+    }
   }
 
   // =========================================================================
@@ -1686,7 +1945,10 @@ class StudioViewModel(
     }
     val regionTheme = chapter.resolveBgmTheme()
     if (_audioConsoleState.value.isBgmPlaying) {
-      playBgmTheme(regionTheme)
+      playResolvedSlotOrFallbackTheme(
+        slotKey = LinkedPokemonAudioCatalog.regionSlotKey(chapter.id),
+        defaultTheme = regionTheme,
+      )
     } else {
       _audioConsoleState.update {
         it.copy(
@@ -2186,7 +2448,14 @@ class StudioViewModel(
       )
     }
     if (_audioConsoleState.value.isBgmPlaying) {
-      playBgmTheme(battleTheme)
+      val battleSlot = LinkedPokemonAudioCatalog.resolveBattleSlotKey(
+        isChampion = battleTheme == BgmThemeId.CHAMPION_CONVERGENCE,
+        isBossOrGym = isBoss || battleTheme == BgmThemeId.GYM_TRIAL,
+        isVillain = battleTheme == BgmThemeId.TEAM_MONOCHROME,
+        isRival = battleTheme == BgmThemeId.RIVAL_KAEL,
+        isTrainer = isTrainerOrBoss,
+      )
+      playResolvedSlotOrFallbackTheme(slotKey = battleSlot, defaultTheme = battleTheme)
     } else {
       _audioConsoleState.update { it.copy(activeBgmTheme = battleTheme) }
       syncDynamicAudioLayerForCurrentState()
@@ -3366,6 +3635,10 @@ class StudioViewModel(
   // =========================================================================
 
   fun selectWorkspaceTab(tab: StudioWorkspaceTab) {
+    if (tab != StudioWorkspaceTab.RESOURCE_MANAGER) {
+      _openResourceManagerToAddons.value = false
+      _openResourceManagerToAudioLibrary.value = false
+    }
     _activeTab.value = tab
     audioEngine.playSfx(StudioSfxType.UI_HOVER)
   }
@@ -4224,6 +4497,19 @@ class StudioViewModel(
       val gt = _gameTestState.value
       val maps = collectCurrentRegionMapOverrides(projectKey)
       val (heroRle, heroPal, useHeroBmp) = collectCurrentHeroAvatarPayload(projectKey)
+      val linkedRefs = linkedAssetDao?.getLinkedAssetsForProjectSnapshot(projectKey).orEmpty()
+      val enabledAddons = addonPackDao?.getEnabledAddonsForProjectSnapshot(projectKey)
+        ?.filter { it.enabled }
+        ?.map { it.packId }
+        .orEmpty()
+      val addonMeta = if (enabledAddons.isNotEmpty()) {
+        val enabledSet = enabledAddons.toSet()
+        addonPackDao?.getAllAddonPacksSnapshot()?.filter { it.packId in enabledSet }.orEmpty()
+      } else {
+        emptyList()
+      }
+      val customAudio = linkedAudioDao?.getCustomAudioTracksForProjectSnapshot(projectKey).orEmpty()
+      val audioAssignments = linkedAudioDao?.getAssignmentsForProjectSnapshot(projectKey).orEmpty()
       val roms = PrismRomPackageEngine.compileAllTenComparisonRoms(
         romTitle = title,
         allCatalogIds = allIds,
@@ -4240,6 +4526,11 @@ class StudioViewModel(
         heldItemsMap = gt.heldItemsMap,
         completedRegionIds = _campaignState.value.completedChapterIds,
         sideModeRecord = _sideModesState.value.record,
+        linkedAssetReferences = linkedRefs,
+        enabledAddonPackIds = enabledAddons,
+        addonPackMetadata = addonMeta,
+        customAudioTracks = customAudio,
+        audioAssignments = audioAssignments,
       )
       roms.forEach { PrismRomPackageEngine.saveRomToLibrary(appContext, it) }
       _compiledRoms.value = PrismRomPackageEngine.listCompiledRoms(appContext)
@@ -4258,6 +4549,19 @@ class StudioViewModel(
       val gt = _gameTestState.value
       val maps = collectCurrentRegionMapOverrides(projectKey)
       val (heroRle, heroPal, useHeroBmp) = collectCurrentHeroAvatarPayload(projectKey)
+      val linkedRefs = linkedAssetDao?.getLinkedAssetsForProjectSnapshot(projectKey).orEmpty()
+      val enabledAddons = addonPackDao?.getEnabledAddonsForProjectSnapshot(projectKey)
+        ?.filter { it.enabled }
+        ?.map { it.packId }
+        .orEmpty()
+      val addonMeta = if (enabledAddons.isNotEmpty()) {
+        val enabledSet = enabledAddons.toSet()
+        addonPackDao?.getAllAddonPacksSnapshot()?.filter { it.packId in enabledSet }.orEmpty()
+      } else {
+        emptyList()
+      }
+      val customAudio = linkedAudioDao?.getCustomAudioTracksForProjectSnapshot(projectKey).orEmpty()
+      val audioAssignments = linkedAudioDao?.getAssignmentsForProjectSnapshot(projectKey).orEmpty()
       val rom = PrismRomPackageEngine.compileCurrentStudioRom(
         romTitle = title,
         activePlatformIds = hw.activePlatformIds,
@@ -4280,6 +4584,11 @@ class StudioViewModel(
         heldItemsMap = gt.heldItemsMap,
         completedRegionIds = _campaignState.value.completedChapterIds,
         sideModeRecord = _sideModesState.value.record,
+        linkedAssetReferences = linkedRefs,
+        enabledAddonPackIds = enabledAddons,
+        addonPackMetadata = addonMeta,
+        customAudioTracks = customAudio,
+        audioAssignments = audioAssignments,
       )
       PrismRomPackageEngine.saveRomToLibrary(appContext, rom)
       _compiledRoms.value = PrismRomPackageEngine.listCompiledRoms(appContext)
@@ -4414,6 +4723,555 @@ class StudioViewModel(
       )
     }
     _audioConsoleState.update { it.copy(activeBgmTheme = chapter.resolveBgmTheme()) }
+  }
+
+  // ===============================================================================================
+  // PHASE 1: LINKED OFFICIAL/CUSTOM SPRITES & 3D MODELS + SIDE-BY-SIDE COMPARE + REFERENCE SAMPLER
+  // ===============================================================================================
+
+  fun selectViewportCompareMode(mode: ViewportCompareMode) {
+    _viewportCompareMode.value = mode
+    audioEngine.playSfx(StudioSfxType.UI_CONFIRM)
+  }
+
+  fun updateSplitOverlayFraction(fraction: Float) {
+    _splitOverlayFraction.value = fraction.coerceIn(0.05f, 0.95f)
+  }
+
+  fun selectLinkedReferenceForViewport(
+    entry: LinkedAssetCatalogEntry,
+    slicedBitmap: Bitmap? = null,
+    openFusionTab: Boolean = true,
+  ) {
+    _activeLinkedReference.value = entry
+    _activeLinkedReferenceBitmap.value = slicedBitmap
+    _viewportInspectsTrainer.value = false
+    if (_viewportCompareMode.value == ViewportCompareMode.PROCEDURAL_ONLY) {
+      _viewportCompareMode.value = ViewportCompareMode.SIDE_BY_SIDE
+    }
+    if (entry.dexNumber in 1..1025) {
+      _selectedPokemon.value = findPokemonByDex(entry.dexNumber)
+    }
+    if (openFusionTab) {
+      _activeTab.value = StudioWorkspaceTab.FUSION_ENGINE
+    }
+    audioEngine.playSfx(StudioSfxType.UI_CONFIRM)
+    _statusBannerMessage.value = "Comparing '${entry.displayName}' in Viewport (${_viewportCompareMode.value.label})."
+  }
+
+  fun loadLinkedReferenceIntoSpriteEditor(
+    entry: LinkedAssetCatalogEntry,
+    preSlicedBitmap: Bitmap? = null,
+    sliceConfig: SpriteSheetSliceConfig? = entry.defaultSliceConfig,
+    openEditorTab: Boolean = true,
+  ) {
+    viewModelScope.launch {
+      val bmp = preSlicedBitmap ?: withContext(Dispatchers.IO) {
+        StudioImageLoaderProvider.loadSoftwareBitmap(appContext, entry.imageUrlOrUri, maxDimensionPx = 512)
+          ?: ProceduralCreatureRigEngine.renderSpriteBitmap32(
+            dexNumber = entry.dexNumber.coerceIn(1, 1025),
+            scale = 2,
+          )
+      }
+      _spriteEditorState.update { st ->
+        st.copy(
+          referenceBitmap = bmp,
+          referenceLabel = entry.displayName,
+          referenceUrlOrUri = entry.imageUrlOrUri,
+          referenceSliceConfig = sliceConfig,
+          onionSkinEnabled = true,
+          onionSkinNudgeX = 0,
+          onionSkinNudgeY = 0,
+        )
+      }
+      if (openEditorTab) {
+        _activeTab.value = StudioWorkspaceTab.SPRITE_EDITOR
+      }
+      audioEngine.playSfx(StudioSfxType.UI_CONFIRM)
+      _statusBannerMessage.value = "Loaded '${entry.displayName}' as Onion-Skin Reference (adjust opacity/nudge or 1-tap sample!)."
+    }
+  }
+
+  fun loadSlicedSequenceIntoSpriteEditor(
+    bitmaps: List<Bitmap>,
+    entry: LinkedAssetCatalogEntry,
+    sliceConfig: SpriteSheetSliceConfig,
+  ) {
+    if (bitmaps.isEmpty()) return
+    val primaryBmp = bitmaps.first()
+    val extractedPalette = SpritePixelMatrixEngine.extractPaletteFromBitmap(
+      primaryBmp,
+      _selectedPokemon.value.primaryHex,
+      _selectedPokemon.value.secondaryHex,
+    )
+    val quantizedFrames = bitmaps.take(8).map { bmp ->
+      SpritePixelMatrixEngine.quantizeBitmapToIndexedGrid(bmp, extractedPalette)
+    }
+    val previewBmp = SpritePixelMatrixEngine.renderFrameToBitmap(quantizedFrames.first(), extractedPalette, scale = 4)
+    _spriteEditorState.update { st ->
+      st.copy(
+        seedDexNumber = entry.dexNumber.coerceIn(1, 1025),
+        spriteName = "${entry.displayName.take(28)} (${quantizedFrames.size}f)",
+        paletteArgb = extractedPalette,
+        frames = quantizedFrames,
+        activeFrameIndex = 0,
+        undoStack = st.undoStack.takeLast(19) + listOf(st.currentFrame),
+        useCustomBitmapInViewport = true,
+        renderedPreviewBitmap = previewBmp,
+        referenceBitmap = primaryBmp,
+        referenceLabel = "${entry.displayName} (Col ${sliceConfig.col}, Row ${sliceConfig.row})",
+        referenceUrlOrUri = entry.imageUrlOrUri,
+        referenceSliceConfig = sliceConfig,
+        onionSkinEnabled = true,
+      )
+    }
+    _activeTab.value = StudioWorkspaceTab.SPRITE_EDITOR
+    audioEngine.playSfx(StudioSfxType.LEVEL_UP)
+    _statusBannerMessage.value = "Sliced ${quantizedFrames.size} frames from '${entry.displayName}' into the 16×16 Sprite Editor!"
+  }
+
+  fun toggleSpriteOnionSkin() {
+    _spriteEditorState.update { it.copy(onionSkinEnabled = !it.onionSkinEnabled) }
+  }
+
+  fun updateSpriteOnionSkinOpacity(opacity: Float) {
+    _spriteEditorState.update { it.copy(onionSkinOpacity = opacity.coerceIn(0f, 1f)) }
+  }
+
+  fun nudgeSpriteOnionSkin(dx: Int, dy: Int) {
+    _spriteEditorState.update {
+      it.copy(
+        onionSkinNudgeX = (it.onionSkinNudgeX + dx).coerceIn(-6, 6),
+        onionSkinNudgeY = (it.onionSkinNudgeY + dy).coerceIn(-6, 6),
+      )
+    }
+  }
+
+  fun resetSpriteOnionSkinNudge() {
+    _spriteEditorState.update { it.copy(onionSkinNudgeX = 0, onionSkinNudgeY = 0) }
+  }
+
+  fun clearSpriteReference() {
+    _spriteEditorState.update {
+      it.copy(
+        referenceBitmap = null,
+        referenceLabel = "",
+        referenceUrlOrUri = "",
+        referenceSliceConfig = null,
+      )
+    }
+  }
+
+  fun toggleSpriteSideBySidePreview() {
+    _spriteEditorState.update { it.copy(showSideBySidePreview = !it.showSideBySidePreview) }
+  }
+
+  fun sampleReferencePaletteOnly() {
+    val ref = _spriteEditorState.value.referenceBitmap ?: return
+    val sampledPalette = SpritePixelMatrixEngine.extractPaletteFromBitmap(
+      ref,
+      _selectedPokemon.value.primaryHex,
+      _selectedPokemon.value.secondaryHex,
+    )
+    _spriteEditorState.update { st ->
+      val preview = SpritePixelMatrixEngine.renderFrameToBitmap(st.currentFrame, sampledPalette, scale = 4)
+      st.copy(
+        paletteArgb = sampledPalette,
+        renderedPreviewBitmap = preview,
+      )
+    }
+    audioEngine.playSfx(StudioSfxType.CAPTURE_SPARKLE)
+    _statusBannerMessage.value = "Sampled 8-color PPU palette from '${_spriteEditorState.value.referenceLabel}'!"
+  }
+
+  fun sampleReferencePaletteAndPixels() {
+    val ref = _spriteEditorState.value.referenceBitmap ?: return
+    val sampledPalette = SpritePixelMatrixEngine.extractPaletteFromBitmap(
+      ref,
+      _selectedPokemon.value.primaryHex,
+      _selectedPokemon.value.secondaryHex,
+    )
+    val quantizedGrid = SpritePixelMatrixEngine.quantizeBitmapToIndexedGrid(ref, sampledPalette)
+    _spriteEditorState.update { st ->
+      val updatedFrames = st.frames.toMutableList()
+      val idx = st.activeFrameIndex.coerceIn(0, updatedFrames.lastIndex.coerceAtLeast(0))
+      if (updatedFrames.isEmpty()) updatedFrames += quantizedGrid else updatedFrames[idx] = quantizedGrid
+      val preview = SpritePixelMatrixEngine.renderFrameToBitmap(quantizedGrid, sampledPalette, scale = 4)
+      st.copy(
+        paletteArgb = sampledPalette,
+        frames = updatedFrames,
+        undoStack = st.undoStack.takeLast(19) + listOf(st.currentFrame),
+        useCustomBitmapInViewport = true,
+        renderedPreviewBitmap = preview,
+      )
+    }
+    audioEngine.playSfx(StudioSfxType.LEVEL_UP)
+    _statusBannerMessage.value = "Quantized palette + 16×16 pixels from '${_spriteEditorState.value.referenceLabel}' into active frame!"
+  }
+
+  fun saveLinkedAssetToRoom(
+    entry: LinkedAssetCatalogEntry,
+    sliceConfig: SpriteSheetSliceConfig? = entry.defaultSliceConfig,
+  ) {
+    val dao = linkedAssetDao ?: return
+    viewModelScope.launch(Dispatchers.IO) {
+      val projectKey = activePersistenceProjectKey()
+      val entity = entry.toRoomEntity(projectId = projectKey, sliceOverride = sliceConfig)
+      dao.upsertLinkedAsset(entity)
+      withContext(Dispatchers.Main) {
+        audioEngine.playSfx(StudioSfxType.UI_CONFIRM)
+        _statusBannerMessage.value = "Pinned '${entry.displayName}' to Project Linked Vault (Room v7)."
+      }
+    }
+  }
+
+  fun deleteLinkedAssetFromRoom(assetId: String) {
+    val dao = linkedAssetDao ?: return
+    viewModelScope.launch(Dispatchers.IO) {
+      dao.deleteLinkedAssetById(assetId)
+      withContext(Dispatchers.Main) {
+        audioEngine.playSfx(StudioSfxType.UI_CANCEL)
+        _statusBannerMessage.value = "Removed linked reference from Project Vault."
+      }
+    }
+  }
+
+  fun importSafSpriteSheetUri(
+    uri: android.net.Uri,
+    displayName: String,
+    onReadyForSlicer: (LinkedAssetCatalogEntry, Bitmap) -> Unit,
+  ) {
+    viewModelScope.launch {
+      val result = withContext(Dispatchers.IO) {
+        runCatching {
+          appContext.contentResolver.takePersistableUriPermission(
+            uri,
+            android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
+          )
+        }
+        val bmp = StudioImageLoaderProvider.decodeLocalUriBitmap(appContext, uri, maxDimensionPx = 2048)
+          ?: return@withContext null
+        val defaultTile = when {
+          bmp.width >= 256 -> 64
+          bmp.width >= 128 -> 32
+          else -> 16
+        }
+        val entry = LinkedAssetCatalogEntry(
+          id = "saf_sheet_${System.currentTimeMillis()}",
+          dexNumber = _selectedPokemon.value.dexNumber,
+          displayName = displayName.ifBlank { "Imported Sprite Sheet" },
+          subtitle = "Local Device Import (${bmp.width}×${bmp.height} px) • SAF",
+          assetType = LinkedAssetType.SPRITE_SHEET,
+          source = LinkedAssetSource.USER_SAF,
+          imageUrlOrUri = uri.toString(),
+          eraTag = "Local PNG",
+          variantTag = "${bmp.width}×${bmp.height}",
+          categoryTag = "Local SAF",
+          isPixelArt = true,
+          defaultSliceConfig = SpriteSheetSliceConfig(gridW = defaultTile, gridH = defaultTile),
+        )
+        linkedAssetDao?.upsertLinkedAsset(entry.toRoomEntity(activePersistenceProjectKey()))
+        entry to bmp
+      }
+      if (result != null) {
+        audioEngine.playSfx(StudioSfxType.CAPTURE_SPARKLE)
+        _statusBannerMessage.value = "Imported local sprite sheet '${result.first.displayName}' into Room v7 Vault!"
+        onReadyForSlicer(result.first, result.second)
+      } else {
+        audioEngine.playSfx(StudioSfxType.UI_CANCEL)
+        _statusBannerMessage.value = "Unable to decode selected image file."
+      }
+    }
+  }
+
+  fun importSaf3dModelUri(
+    uri: android.net.Uri,
+    displayName: String,
+  ) {
+    viewModelScope.launch(Dispatchers.IO) {
+      runCatching {
+        appContext.contentResolver.takePersistableUriPermission(
+          uri,
+          android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
+        )
+      }
+      val cleanName = displayName.ifBlank { "Imported 3D Model" }
+      val isObj = cleanName.endsWith(".obj", ignoreCase = true)
+      val meshNotes = if (isObj) {
+        val text = runCatching {
+          appContext.contentResolver.openInputStream(uri)?.use { stream ->
+            stream.bufferedReader(Charsets.UTF_8).readText().take(512_000)
+          }.orEmpty()
+        }.getOrDefault("")
+        val summary = SpriteSheetSlicerEngine.summarizeObjMeshText(text)
+        if (summary.isValidObj) {
+          "OBJ Mesh • ${summary.vertexCount} verts • ${summary.faceCount} faces • ${summary.texCoordCount} UVs"
+        } else {
+          "OBJ 3D Model Reference (SAF Linked)"
+        }
+      } else {
+        "3D Asset / Texture Reference (SAF Linked)"
+      }
+      val entry = LinkedAssetCatalogEntry(
+        id = "saf_3d_${System.currentTimeMillis()}",
+        dexNumber = _selectedPokemon.value.dexNumber,
+        displayName = cleanName,
+        subtitle = meshNotes,
+        assetType = LinkedAssetType.MODEL_3D,
+        source = LinkedAssetSource.USER_SAF,
+        imageUrlOrUri = uri.toString(),
+        eraTag = if (isObj) "OBJ 3D" else "GLB/3D",
+        variantTag = "SAF 3D",
+        categoryTag = "Local SAF",
+        isPixelArt = false,
+      )
+      linkedAssetDao?.upsertLinkedAsset(entry.toRoomEntity(activePersistenceProjectKey(), notes = meshNotes))
+      withContext(Dispatchers.Main) {
+        audioEngine.playSfx(StudioSfxType.LEVEL_UP)
+        _statusBannerMessage.value = "Linked '$cleanName' ($meshNotes) to Project Vault!"
+      }
+    }
+  }
+
+  // ===============================================================================================
+  // PHASE 2: OPT-IN ADD-ON PACKS FOR NON-POKÉMON CUSTOMS IN THE POKÉMON STYLE (PER-PROJECT ISOLATED)
+  // ===============================================================================================
+
+  fun openAddonPacksManager() {
+    _openResourceManagerToAudioLibrary.value = false
+    _openResourceManagerToAddons.value = true
+    _activeTab.value = StudioWorkspaceTab.RESOURCE_MANAGER
+    audioEngine.playSfx(StudioSfxType.UI_CONFIRM)
+  }
+
+  fun setAddonPackEnabledForActiveProject(packId: String, enabled: Boolean) {
+    val dao = addonPackDao ?: return
+    val projectKey = activePersistenceProjectKey()
+    val projectTitle = activeProject.value?.title ?: "Pokémon: Prism Resonance"
+    viewModelScope.launch(Dispatchers.IO) {
+      val pack = dao.getAddonPackById(packId)
+        ?: StudioAddonPackCatalog.builtInPackEntities.firstOrNull { it.packId == packId }
+      if (pack != null && dao.getAddonPackById(packId) == null) {
+        dao.upsertAddonPack(pack)
+      }
+      dao.upsertProjectEnabledAddon(
+        ProjectEnabledAddonEntity(
+          projectId = projectKey,
+          packId = packId,
+          enabled = enabled,
+          updatedAtEpochMs = System.currentTimeMillis(),
+        ),
+      )
+      withContext(Dispatchers.Main) {
+        audioEngine.playSfx(if (enabled) StudioSfxType.UI_CONFIRM else StudioSfxType.UI_CANCEL)
+        val packName = pack?.name ?: packId
+        _statusBannerMessage.value = if (enabled) {
+          "Enabled Add-On Pack '$packName' ONLY for '$projectTitle' (isolated in Add-Ons category)."
+        } else {
+          "Disabled Add-On Pack '$packName' on '$projectTitle'."
+        }
+      }
+    }
+  }
+
+  fun importSafFolderAddonPack(treeUri: android.net.Uri) {
+    val dao = addonPackDao ?: return
+    viewModelScope.launch(Dispatchers.IO) {
+      val result = StudioAddonPackCatalog.importFromSafTreeUri(appContext, treeUri)
+      result.onSuccess { packEntity ->
+        dao.upsertAddonPack(packEntity)
+        // Strict isolation: newly imported SAF packs remain DISABLED by default until opted-in per project.
+        withContext(Dispatchers.Main) {
+          audioEngine.playSfx(StudioSfxType.LEVEL_UP)
+          _statusBannerMessage.value =
+            "Imported SAF Folder Add-On Pack '${packEntity.name}' (${packEntity.assetCount} assets). Toggle ON per project to activate!"
+        }
+      }.onFailure { err ->
+        withContext(Dispatchers.Main) {
+          audioEngine.playSfx(StudioSfxType.UI_CANCEL)
+          _statusBannerMessage.value = "SAF Folder Pack import failed: ${err.localizedMessage ?: "No supported assets found"}"
+        }
+      }
+    }
+  }
+
+  fun importSafZipAddonPack(zipUri: android.net.Uri, displayName: String) {
+    val dao = addonPackDao ?: return
+    viewModelScope.launch(Dispatchers.IO) {
+      val result = StudioAddonPackCatalog.importFromSafZipUri(appContext, zipUri, displayName)
+      result.onSuccess { packEntity ->
+        dao.upsertAddonPack(packEntity)
+        // Strict isolation: newly imported ZIP packs remain DISABLED by default until opted-in per project.
+        withContext(Dispatchers.Main) {
+          audioEngine.playSfx(StudioSfxType.LEVEL_UP)
+          _statusBannerMessage.value =
+            "Imported ZIP Add-On Pack '${packEntity.name}' (${packEntity.assetCount} assets). Toggle ON per project to activate!"
+        }
+      }.onFailure { err ->
+        withContext(Dispatchers.Main) {
+          audioEngine.playSfx(StudioSfxType.UI_CANCEL)
+          _statusBannerMessage.value = "SAF ZIP Pack import failed: ${err.localizedMessage ?: "Invalid archive"}"
+        }
+      }
+    }
+  }
+
+  fun deleteCustomAddonPack(packId: String) {
+    val dao = addonPackDao ?: return
+    viewModelScope.launch(Dispatchers.IO) {
+      dao.deleteBindingsForPack(packId)
+      dao.deleteCustomAddonPack(packId)
+      withContext(Dispatchers.Main) {
+        audioEngine.playSfx(StudioSfxType.UI_CANCEL)
+        _statusBannerMessage.value = "Removed custom SAF Add-On Pack from local Room v8 catalog."
+      }
+    }
+  }
+
+  private suspend fun resolveAddonAssetSoftwareBitmap(asset: StudioAddonAssetEntry): Bitmap {
+    val loaded = if (asset.imageUrlOrUri.isNotBlank()) {
+      StudioImageLoaderProvider.loadSoftwareBitmap(appContext, asset.imageUrlOrUri, maxDimensionPx = 512)
+    } else {
+      null
+    }
+    return loaded ?: StudioAddonPackCatalog.renderOfflineAddonPlaceholderBitmap(asset, sizePx = 64)
+  }
+
+  fun compareAddonAssetInViewport(asset: StudioAddonAssetEntry) {
+    viewModelScope.launch {
+      val bmp = withContext(Dispatchers.IO) { resolveAddonAssetSoftwareBitmap(asset) }
+      selectLinkedReferenceForViewport(
+        entry = asset.toLinkedCatalogEntry(),
+        slicedBitmap = bmp,
+        openFusionTab = true,
+      )
+    }
+  }
+
+  fun traceAddonAssetInSpriteEditor(asset: StudioAddonAssetEntry) {
+    viewModelScope.launch {
+      val bmp = withContext(Dispatchers.IO) { resolveAddonAssetSoftwareBitmap(asset) }
+      loadLinkedReferenceIntoSpriteEditor(
+        entry = asset.toLinkedCatalogEntry(),
+        preSlicedBitmap = bmp,
+        sliceConfig = asset.defaultSliceConfig,
+        openEditorTab = true,
+      )
+    }
+  }
+
+  fun prepareAddonAssetForSlicer(
+    asset: StudioAddonAssetEntry,
+    onReady: (LinkedAssetCatalogEntry, Bitmap) -> Unit,
+  ) {
+    viewModelScope.launch {
+      val bmp = withContext(Dispatchers.IO) { resolveAddonAssetSoftwareBitmap(asset) }
+      onReady(asset.toLinkedCatalogEntry(), bmp)
+    }
+  }
+
+  // ===============================================================================================
+  // PHASE 3: POKÉMON MUSIC LIBRARY, OFFICIAL CRIES A/B, SAF AUDIO IMPORT & REGION/BATTLE ASSIGNMENTS
+  // ===============================================================================================
+
+  fun openAudioLibraryManager() {
+    _openResourceManagerToAddons.value = false
+    _openResourceManagerToAudioLibrary.value = true
+    _activeTab.value = StudioWorkspaceTab.RESOURCE_MANAGER
+    audioEngine.playSfx(StudioSfxType.UI_CONFIRM)
+  }
+
+  fun assignAudioTrackToSlot(
+    slotKey: String,
+    track: LinkedAudioTrackSpec,
+  ) {
+    val dao = linkedAudioDao ?: return
+    val projectKey = activePersistenceProjectKey()
+    val preferredMode = _audioConsoleState.value.playbackEngineMode.token
+    viewModelScope.launch(Dispatchers.IO) {
+      dao.upsertAssignment(
+        ProjectAudioAssignmentEntity(
+          projectId = projectKey,
+          slotKey = slotKey,
+          trackId = track.trackId,
+          trackTitle = track.title,
+          preferredEngineMode = preferredMode,
+          fallbackDspThemeId = track.fallbackBgmThemeId.id,
+          updatedAtEpochMs = System.currentTimeMillis(),
+        ),
+      )
+      withContext(Dispatchers.Main) {
+        audioEngine.playSfx(StudioSfxType.UI_CONFIRM)
+        val slotLabel = LinkedPokemonAudioCatalog.allAssignmentSlots.firstOrNull { it.slotKey == slotKey }?.label ?: slotKey
+        _statusBannerMessage.value = "Assigned '${track.title}' to $slotLabel (saved to Room v9)!"
+      }
+    }
+  }
+
+  fun clearAudioAssignmentForSlot(slotKey: String) {
+    val dao = linkedAudioDao ?: return
+    val projectKey = activePersistenceProjectKey()
+    viewModelScope.launch(Dispatchers.IO) {
+      dao.deleteAssignment(projectKey, slotKey)
+      withContext(Dispatchers.Main) {
+        audioEngine.playSfx(StudioSfxType.UI_CANCEL)
+        _statusBannerMessage.value = "Restored default Omni-Hardware DSP theme for slot '$slotKey'."
+      }
+    }
+  }
+
+  fun importSafAudioFile(
+    fileUri: android.net.Uri,
+    displayName: String,
+  ) {
+    val dao = linkedAudioDao ?: return
+    val projectKey = activePersistenceProjectKey()
+    viewModelScope.launch(Dispatchers.IO) {
+      val result = LinkedPokemonAudioCatalog.importSafAudioFileUri(appContext, fileUri, displayName, projectKey)
+      result.onSuccess { entity ->
+        dao.upsertAudioTrack(entity)
+        withContext(Dispatchers.Main) {
+          audioEngine.playSfx(StudioSfxType.LEVEL_UP)
+          _statusBannerMessage.value = "Imported local SAF audio '${entity.title}' into Audio Library!"
+        }
+      }.onFailure { err ->
+        withContext(Dispatchers.Main) {
+          audioEngine.playSfx(StudioSfxType.UI_CANCEL)
+          _statusBannerMessage.value = "SAF audio import failed: ${err.localizedMessage ?: "Unsupported file"}"
+        }
+      }
+    }
+  }
+
+  fun importSafAudioFolder(treeUri: android.net.Uri) {
+    val dao = linkedAudioDao ?: return
+    val projectKey = activePersistenceProjectKey()
+    viewModelScope.launch(Dispatchers.IO) {
+      val result = LinkedPokemonAudioCatalog.importSafAudioFolderUri(appContext, treeUri, projectKey)
+      result.onSuccess { entities ->
+        dao.upsertAudioTracks(entities)
+        withContext(Dispatchers.Main) {
+          audioEngine.playSfx(StudioSfxType.LEVEL_UP)
+          _statusBannerMessage.value = "Imported ${entities.size} local SAF audio track(s) into Audio Library!"
+        }
+      }.onFailure { err ->
+        withContext(Dispatchers.Main) {
+          audioEngine.playSfx(StudioSfxType.UI_CANCEL)
+          _statusBannerMessage.value = "SAF audio folder import failed: ${err.localizedMessage ?: "No audio files found"}"
+        }
+      }
+    }
+  }
+
+  fun deleteCustomAudioTrack(trackId: String) {
+    val dao = linkedAudioDao ?: return
+    viewModelScope.launch(Dispatchers.IO) {
+      dao.deleteAudioTrackById(trackId)
+      withContext(Dispatchers.Main) {
+        audioEngine.playSfx(StudioSfxType.UI_CANCEL)
+        _statusBannerMessage.value = "Removed custom SAF audio track from Room v9 library."
+      }
+    }
   }
 
   companion object {

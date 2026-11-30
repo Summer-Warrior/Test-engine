@@ -55,6 +55,18 @@ data class NativePokemonEntity(
 
   val home3dRenderUrl: String
     get() = "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/other/home/$dexNumber.png"
+
+  /** Official PokéAPI modern cry audio URL (Gen I–IX #0001–#1025, .ogg). */
+  val latestCryUrl: String
+    get() = "https://raw.githubusercontent.com/PokeAPI/cries/main/cries/pokemon/latest/${dexNumber.coerceIn(1, 1025)}.ogg"
+
+  /** Official PokéAPI legacy cry audio URL (available for Gen I–V #0001–#0649, empty for #0650+). */
+  val legacyCryUrl: String
+    get() = if (dexNumber in 1..649) {
+      "https://raw.githubusercontent.com/PokeAPI/cries/main/cries/pokemon/legacy/$dexNumber.ogg"
+    } else {
+      ""
+    }
 }
 
 @Dao
@@ -92,8 +104,13 @@ interface NativePokemonDao {
     CustomAssetRoomEntity::class,
     CustomTrainerEntity::class,
     SideModeRecordEntity::class,
+    LinkedAssetReferenceEntity::class,
+    StudioAddonPackEntity::class,
+    ProjectEnabledAddonEntity::class,
+    LinkedAudioTrackEntity::class,
+    ProjectAudioAssignmentEntity::class,
   ],
-  version = 6,
+  version = 9,
   exportSchema = false,
 )
 abstract class NativePokemonDatabase : RoomDatabase() {
@@ -105,6 +122,9 @@ abstract class NativePokemonDatabase : RoomDatabase() {
   abstract fun customDexDao(): CustomDexDao
   abstract fun customAssetDao(): CustomAssetDao
   abstract fun customTrainerDao(): CustomTrainerDao
+  abstract fun linkedAssetDao(): LinkedAssetDao
+  abstract fun studioAddonPackDao(): StudioAddonPackDao
+  abstract fun linkedAudioDao(): LinkedAudioDao
 
   companion object {
     @Volatile
@@ -391,6 +411,109 @@ abstract class NativePokemonDatabase : RoomDatabase() {
       }
     }
 
+    val MIGRATION_6_7 = object : Migration(6, 7) {
+      override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+          """
+          CREATE TABLE IF NOT EXISTS `linked_asset_references` (
+            `id` TEXT NOT NULL PRIMARY KEY,
+            `projectId` TEXT NOT NULL,
+            `dexNumber` INTEGER NOT NULL,
+            `displayName` TEXT NOT NULL,
+            `assetType` TEXT NOT NULL,
+            `source` TEXT NOT NULL,
+            `urlOrUri` TEXT NOT NULL,
+            `sourcePageUrl` TEXT NOT NULL,
+            `eraTag` TEXT NOT NULL,
+            `variantTag` TEXT NOT NULL,
+            `gridW` INTEGER NOT NULL,
+            `gridH` INTEGER NOT NULL,
+            `offsetX` INTEGER NOT NULL,
+            `offsetY` INTEGER NOT NULL,
+            `paddingX` INTEGER NOT NULL,
+            `paddingY` INTEGER NOT NULL,
+            `sliceCol` INTEGER NOT NULL,
+            `sliceRow` INTEGER NOT NULL,
+            `notes` TEXT NOT NULL,
+            `updatedAtEpochMs` INTEGER NOT NULL
+          )
+          """.trimIndent()
+        )
+      }
+    }
+
+    val MIGRATION_7_8 = object : Migration(7, 8) {
+      override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+          """
+          CREATE TABLE IF NOT EXISTS `studio_addon_packs` (
+            `packId` TEXT NOT NULL PRIMARY KEY,
+            `name` TEXT NOT NULL,
+            `styleEra` TEXT NOT NULL,
+            `sourceCategory` TEXT NOT NULL,
+            `description` TEXT NOT NULL,
+            `assetCount` INTEGER NOT NULL,
+            `isBuiltInCatalog` INTEGER NOT NULL,
+            `rootTreeUri` TEXT NOT NULL,
+            `manifestJson` TEXT NOT NULL,
+            `accentHex` TEXT NOT NULL,
+            `updatedAtEpochMs` INTEGER NOT NULL
+          )
+          """.trimIndent()
+        )
+        db.execSQL(
+          """
+          CREATE TABLE IF NOT EXISTS `project_enabled_addons` (
+            `projectId` TEXT NOT NULL,
+            `packId` TEXT NOT NULL,
+            `enabled` INTEGER NOT NULL,
+            `updatedAtEpochMs` INTEGER NOT NULL,
+            PRIMARY KEY(`projectId`, `packId`)
+          )
+          """.trimIndent()
+        )
+      }
+    }
+
+    val MIGRATION_8_9 = object : Migration(8, 9) {
+      override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+          """
+          CREATE TABLE IF NOT EXISTS `linked_audio_tracks` (
+            `trackId` TEXT NOT NULL PRIMARY KEY,
+            `projectId` TEXT NOT NULL,
+            `title` TEXT NOT NULL,
+            `eraTag` TEXT NOT NULL,
+            `contextTag` TEXT NOT NULL,
+            `sourceCategory` TEXT NOT NULL,
+            `streamUrlOrUri` TEXT NOT NULL,
+            `sourcePageUrl` TEXT NOT NULL,
+            `fallbackDspThemeId` TEXT NOT NULL,
+            `addonPackId` TEXT NOT NULL,
+            `bpm` INTEGER NOT NULL,
+            `accentHex` TEXT NOT NULL,
+            `notes` TEXT NOT NULL,
+            `updatedAtEpochMs` INTEGER NOT NULL
+          )
+          """.trimIndent()
+        )
+        db.execSQL(
+          """
+          CREATE TABLE IF NOT EXISTS `project_audio_assignments` (
+            `projectId` TEXT NOT NULL,
+            `slotKey` TEXT NOT NULL,
+            `trackId` TEXT NOT NULL,
+            `trackTitle` TEXT NOT NULL,
+            `preferredEngineMode` TEXT NOT NULL,
+            `fallbackDspThemeId` TEXT NOT NULL,
+            `updatedAtEpochMs` INTEGER NOT NULL,
+            PRIMARY KEY(`projectId`, `slotKey`)
+          )
+          """.trimIndent()
+        )
+      }
+    }
+
     fun getInstance(context: Context): NativePokemonDatabase {
       return INSTANCE ?: synchronized(this) {
         INSTANCE ?: Room.databaseBuilder(
@@ -398,7 +521,16 @@ abstract class NativePokemonDatabase : RoomDatabase() {
           NativePokemonDatabase::class.java,
           "pokefusion_native_dex.db",
         )
-          .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+          .addMigrations(
+            MIGRATION_1_2,
+            MIGRATION_2_3,
+            MIGRATION_3_4,
+            MIGRATION_4_5,
+            MIGRATION_5_6,
+            MIGRATION_6_7,
+            MIGRATION_7_8,
+            MIGRATION_8_9,
+          )
           .build()
           .also { INSTANCE = it }
       }

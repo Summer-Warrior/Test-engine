@@ -72,6 +72,9 @@ android {
 tasks.withType<Test> {
   failFast = true
   timeout.set(Duration.ofMinutes(2))
+  providers.gradleProperty("robolectricRepoUrl").orNull?.let { repoUrl ->
+    systemProperty("robolectric.dependency.repo.url", repoUrl)
+  }
   testLogging {
     events("passed", "failed", "skipped")
   }
@@ -99,8 +102,7 @@ dependencies {
   implementation(libs.androidx.lifecycle.viewmodel.compose)
   implementation(libs.androidx.room.ktx)
   implementation(libs.androidx.room.runtime)
-  // Unused: 100% offline procedural 2D/3D engine replaces Coil image loading
-  // implementation(libs.coil.compose)
+  implementation(libs.coil.compose)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
   implementation(libs.okhttp)

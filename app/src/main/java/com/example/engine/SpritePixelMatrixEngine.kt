@@ -66,18 +66,32 @@ object SpritePixelMatrixEngine {
     )
   }
 
+  private fun ensureSoftwareReadableBitmap(bitmap: Bitmap): Bitmap {
+    return if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+      bitmap.config == Bitmap.Config.HARDWARE
+    ) {
+      bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: bitmap
+    } else {
+      bitmap
+    }
+  }
+
   /**
-   * Samples an imported Bitmap (e.g., from PokéAPI sprite or Android Photo Picker)
-   * into a crisp 16x16 indexed pixel grid mapped to the closest palette colors.
+   * Samples an imported Bitmap (e.g., from PokéAPI sprite, Sprite Sheet Slicer, or Android Photo Picker)
+   * into a crisp 16x16 indexed pixel grid mapped to the closest palette colors via direct nearest-neighbor sampling.
    */
   fun quantizeBitmapToIndexedGrid(bitmap: Bitmap, paletteArgb: List<Long>): List<Int> {
     val safePalette = if (paletteArgb.isEmpty()) buildInitialPalette("#00F5D4", "#FF2A85") else paletteArgb
-    val scaled = Bitmap.createScaledBitmap(bitmap, GRID_SIZE, GRID_SIZE, false)
+    val w = bitmap.width.coerceAtLeast(1)
+    val h = bitmap.height.coerceAtLeast(1)
+    val readable = ensureSoftwareReadableBitmap(bitmap)
     val result = MutableList(PIXEL_COUNT) { -1 }
 
     for (y in 0 until GRID_SIZE) {
+      val srcY = ((y * h + h / 2) / GRID_SIZE).coerceIn(0, h - 1)
       for (x in 0 until GRID_SIZE) {
-        val px = scaled.getPixel(x, y)
+        val srcX = ((x * w + w / 2) / GRID_SIZE).coerceIn(0, w - 1)
+        val px = readable.getPixel(srcX, srcY)
         val alpha = Color.alpha(px)
         if (alpha < 96) {
           result[y * GRID_SIZE + x] = -1
@@ -102,8 +116,8 @@ object SpritePixelMatrixEngine {
         }
       }
     }
-    if (scaled !== bitmap) {
-      scaled.recycle()
+    if (readable !== bitmap) {
+      readable.recycle()
     }
     return result
   }
@@ -117,11 +131,16 @@ object SpritePixelMatrixEngine {
     fallbackPrimaryHex: String,
     fallbackSecondaryHex: String,
   ): List<Long> {
-    val scaled = Bitmap.createScaledBitmap(bitmap, 24, 24, false)
+    val w = bitmap.width.coerceAtLeast(1)
+    val h = bitmap.height.coerceAtLeast(1)
+    val sampleGrid = 24
+    val readable = ensureSoftwareReadableBitmap(bitmap)
     val buckets = linkedMapOf<Int, Int>()
-    for (y in 0 until scaled.height) {
-      for (x in 0 until scaled.width) {
-        val px = scaled.getPixel(x, y)
+    for (y in 0 until sampleGrid) {
+      val srcY = ((y * h + h / 2) / sampleGrid).coerceIn(0, h - 1)
+      for (x in 0 until sampleGrid) {
+        val srcX = ((x * w + w / 2) / sampleGrid).coerceIn(0, w - 1)
+        val px = readable.getPixel(srcX, srcY)
         if (Color.alpha(px) < 128) continue
         // Quantize slightly (to 5-bit channels) to group near-identical anti-aliased shades
         val qr = (Color.red(px) shr 3) shl 3
@@ -131,8 +150,8 @@ object SpritePixelMatrixEngine {
         buckets[quantized] = (buckets[quantized] ?: 0) + 1
       }
     }
-    if (scaled !== bitmap) {
-      scaled.recycle()
+    if (readable !== bitmap) {
+      readable.recycle()
     }
 
     val topColors = buckets.entries

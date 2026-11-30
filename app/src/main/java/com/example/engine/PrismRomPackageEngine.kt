@@ -14,7 +14,11 @@ import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
 import com.example.PrismRomPlayerActivity
+import com.example.data.local.LinkedAssetReferenceEntity
+import com.example.data.local.LinkedAudioTrackEntity
+import com.example.data.local.ProjectAudioAssignmentEntity
 import com.example.data.local.SideModeRecordEntity
+import com.example.data.local.StudioAddonPackEntity
 import com.example.data.model.CharacterMixMode
 import com.example.data.model.ExtraVisualAudioSettings
 import com.example.data.model.MasterDisciplineMode
@@ -72,6 +76,11 @@ data class PrismRomCartridge(
   val heldItemsMap: Map<Int, String>,
   val completedRegionIds: List<String>,
   val sideModeRecord: SideModeRecordEntity,
+  val linkedAssetReferences: List<LinkedAssetReferenceEntity> = emptyList(),
+  val enabledAddonPackIds: List<String> = emptyList(),
+  val addonPackMetadata: List<StudioAddonPackEntity> = emptyList(),
+  val customAudioTracks: List<LinkedAudioTrackEntity> = emptyList(),
+  val audioAssignments: List<ProjectAudioAssignmentEntity> = emptyList(),
   val compiledAtEpochMs: Long = System.currentTimeMillis(),
 ) {
   val disciplineMode: MasterDisciplineMode
@@ -329,6 +338,11 @@ object PrismRomPackageEngine {
     heldItemsMap: Map<Int, String>,
     completedRegionIds: Set<String>,
     sideModeRecord: SideModeRecordEntity,
+    linkedAssetReferences: List<LinkedAssetReferenceEntity> = emptyList(),
+    enabledAddonPackIds: List<String> = emptyList(),
+    addonPackMetadata: List<StudioAddonPackEntity> = emptyList(),
+    customAudioTracks: List<LinkedAudioTrackEntity> = emptyList(),
+    audioAssignments: List<ProjectAudioAssignmentEntity> = emptyList(),
     compiledAtEpochMs: Long = System.currentTimeMillis(),
   ): PrismRomCartridge {
     val resolvedPlatformIds = if (profile.useAllCatalogPlatforms) {
@@ -364,6 +378,11 @@ object PrismRomPackageEngine {
       heldItemsMap = heldItemsMap,
       completedRegionIds = completedRegionIds.sorted(),
       sideModeRecord = sideModeRecord,
+      linkedAssetReferences = linkedAssetReferences,
+      enabledAddonPackIds = enabledAddonPackIds.distinct().sorted(),
+      addonPackMetadata = addonPackMetadata,
+      customAudioTracks = customAudioTracks,
+      audioAssignments = audioAssignments,
       compiledAtEpochMs = compiledAtEpochMs,
     )
   }
@@ -387,6 +406,11 @@ object PrismRomPackageEngine {
     heldItemsMap: Map<Int, String>,
     completedRegionIds: Set<String>,
     sideModeRecord: SideModeRecordEntity,
+    linkedAssetReferences: List<LinkedAssetReferenceEntity> = emptyList(),
+    enabledAddonPackIds: List<String> = emptyList(),
+    addonPackMetadata: List<StudioAddonPackEntity> = emptyList(),
+    customAudioTracks: List<LinkedAudioTrackEntity> = emptyList(),
+    audioAssignments: List<ProjectAudioAssignmentEntity> = emptyList(),
     compiledAtEpochMs: Long = System.currentTimeMillis(),
   ): List<PrismRomCartridge> = comparisonProfiles.map { profile ->
     compileComparisonRom(
@@ -406,6 +430,11 @@ object PrismRomPackageEngine {
       heldItemsMap = heldItemsMap,
       completedRegionIds = completedRegionIds,
       sideModeRecord = sideModeRecord,
+      linkedAssetReferences = linkedAssetReferences,
+      enabledAddonPackIds = enabledAddonPackIds,
+      addonPackMetadata = addonPackMetadata,
+      customAudioTracks = customAudioTracks,
+      audioAssignments = audioAssignments,
       compiledAtEpochMs = compiledAtEpochMs,
     )
   }
@@ -435,6 +464,11 @@ object PrismRomPackageEngine {
     heldItemsMap: Map<Int, String>,
     completedRegionIds: Set<String>,
     sideModeRecord: SideModeRecordEntity,
+    linkedAssetReferences: List<LinkedAssetReferenceEntity> = emptyList(),
+    enabledAddonPackIds: List<String> = emptyList(),
+    addonPackMetadata: List<StudioAddonPackEntity> = emptyList(),
+    customAudioTracks: List<LinkedAudioTrackEntity> = emptyList(),
+    audioAssignments: List<ProjectAudioAssignmentEntity> = emptyList(),
     compiledAtEpochMs: Long = System.currentTimeMillis(),
   ): PrismRomCartridge {
     val usesAll = allCatalogIds.isNotEmpty() && activePlatformIds.size >= allCatalogIds.size
@@ -469,6 +503,11 @@ object PrismRomPackageEngine {
       heldItemsMap = heldItemsMap,
       completedRegionIds = completedRegionIds,
       sideModeRecord = sideModeRecord,
+      linkedAssetReferences = linkedAssetReferences,
+      enabledAddonPackIds = enabledAddonPackIds,
+      addonPackMetadata = addonPackMetadata,
+      customAudioTracks = customAudioTracks,
+      audioAssignments = audioAssignments,
       compiledAtEpochMs = compiledAtEpochMs,
     )
   }
@@ -550,6 +589,101 @@ object PrismRomPackageEngine {
         put("campMealsServed", sm.campMealsServed)
       },
     )
+
+    // Linked Official / Custom Asset References (Room v7 snapshot)
+    val linkedArr = JSONArray()
+    cartridge.linkedAssetReferences.forEach { la ->
+      linkedArr.put(
+        JSONObject().apply {
+          put("id", la.id)
+          put("projectId", la.projectId)
+          put("dexNumber", la.dexNumber)
+          put("displayName", la.displayName)
+          put("assetType", la.assetType)
+          put("source", la.source)
+          put("urlOrUri", la.urlOrUri)
+          put("sourcePageUrl", la.sourcePageUrl)
+          put("eraTag", la.eraTag)
+          put("variantTag", la.variantTag)
+          put("gridW", la.gridW)
+          put("gridH", la.gridH)
+          put("offsetX", la.offsetX)
+          put("offsetY", la.offsetY)
+          put("paddingX", la.paddingX)
+          put("paddingY", la.paddingY)
+          put("sliceCol", la.sliceCol)
+          put("sliceRow", la.sliceRow)
+          put("notes", la.notes)
+          put("updatedAtEpochMs", la.updatedAtEpochMs)
+        },
+      )
+    }
+    root.put("linkedAssetReferences", linkedArr)
+
+    // Opt-In Add-On Packs (Room v8 snapshot — empty by default for strict isolation)
+    root.put(
+      "enabledAddonPackIds",
+      JSONArray().apply { cartridge.enabledAddonPackIds.forEach { put(it) } },
+    )
+    val addonMetaArr = JSONArray()
+    cartridge.addonPackMetadata.forEach { pack ->
+      addonMetaArr.put(
+        JSONObject().apply {
+          put("packId", pack.packId)
+          put("name", pack.name)
+          put("styleEra", pack.styleEra)
+          put("sourceCategory", pack.sourceCategory)
+          put("description", pack.description)
+          put("assetCount", pack.assetCount)
+          put("isBuiltInCatalog", pack.isBuiltInCatalog)
+          put("rootTreeUri", pack.rootTreeUri)
+          put("manifestJson", pack.manifestJson)
+          put("accentHex", pack.accentHex)
+          put("updatedAtEpochMs", pack.updatedAtEpochMs)
+        },
+      )
+    }
+    root.put("addonPackMetadata", addonMetaArr)
+
+    // Custom Audio Tracks & Region/Battle Audio Assignments (Room v9 snapshot)
+    val audioTracksArr = JSONArray()
+    cartridge.customAudioTracks.forEach { track ->
+      audioTracksArr.put(
+        JSONObject().apply {
+          put("trackId", track.trackId)
+          put("projectId", track.projectId)
+          put("title", track.title)
+          put("eraTag", track.eraTag)
+          put("contextTag", track.contextTag)
+          put("sourceCategory", track.sourceCategory)
+          put("streamUrlOrUri", track.streamUrlOrUri)
+          put("sourcePageUrl", track.sourcePageUrl)
+          put("fallbackDspThemeId", track.fallbackDspThemeId)
+          put("addonPackId", track.addonPackId)
+          put("bpm", track.bpm)
+          put("accentHex", track.accentHex)
+          put("notes", track.notes)
+          put("updatedAtEpochMs", track.updatedAtEpochMs)
+        },
+      )
+    }
+    root.put("customAudioTracks", audioTracksArr)
+
+    val audioAssignArr = JSONArray()
+    cartridge.audioAssignments.forEach { assign ->
+      audioAssignArr.put(
+        JSONObject().apply {
+          put("projectId", assign.projectId)
+          put("slotKey", assign.slotKey)
+          put("trackId", assign.trackId)
+          put("trackTitle", assign.trackTitle)
+          put("preferredEngineMode", assign.preferredEngineMode)
+          put("fallbackDspThemeId", assign.fallbackDspThemeId)
+          put("updatedAtEpochMs", assign.updatedAtEpochMs)
+        },
+      )
+    }
+    root.put("audioAssignments", audioAssignArr)
 
     return root.toString(2)
   }
@@ -660,6 +794,137 @@ object PrismRomPackageEngine {
       SideModeRecordEntity(projectId = romId)
     }
 
+    val linkedArr = root.optJSONArray("linkedAssetReferences")
+    val linkedRefs = if (linkedArr != null) {
+      buildList {
+        for (i in 0 until linkedArr.length()) {
+          val o = linkedArr.optJSONObject(i) ?: continue
+          add(
+            LinkedAssetReferenceEntity(
+              id = o.optString("id", "rom_ref_$i"),
+              projectId = o.optString("projectId", romId),
+              dexNumber = o.optInt("dexNumber", 25).coerceIn(0, 1025),
+              displayName = o.optString("displayName", "Linked Reference"),
+              assetType = o.optString("assetType", "SPRITE_2D"),
+              source = o.optString("source", "POKEAPI_OFFICIAL"),
+              urlOrUri = o.optString("urlOrUri", ""),
+              sourcePageUrl = o.optString("sourcePageUrl", ""),
+              eraTag = o.optString("eraTag", ""),
+              variantTag = o.optString("variantTag", ""),
+              gridW = o.optInt("gridW", 32).coerceIn(8, 256),
+              gridH = o.optInt("gridH", 32).coerceIn(8, 256),
+              offsetX = o.optInt("offsetX", 0).coerceAtLeast(0),
+              offsetY = o.optInt("offsetY", 0).coerceAtLeast(0),
+              paddingX = o.optInt("paddingX", 0).coerceIn(0, 64),
+              paddingY = o.optInt("paddingY", 0).coerceIn(0, 64),
+              sliceCol = o.optInt("sliceCol", 0).coerceAtLeast(0),
+              sliceRow = o.optInt("sliceRow", 0).coerceAtLeast(0),
+              notes = o.optString("notes", ""),
+              updatedAtEpochMs = o.optLong("updatedAtEpochMs", System.currentTimeMillis()),
+            ),
+          )
+        }
+      }
+    } else {
+      emptyList()
+    }
+
+    val enabledAddonIdsArr = root.optJSONArray("enabledAddonPackIds")
+    val enabledAddonIds = if (enabledAddonIdsArr != null) {
+      buildList {
+        for (i in 0 until enabledAddonIdsArr.length()) {
+          val id = enabledAddonIdsArr.optString(i, "").trim()
+          if (id.isNotEmpty()) add(id)
+        }
+      }
+    } else {
+      emptyList()
+    }
+
+    val addonMetaArr = root.optJSONArray("addonPackMetadata")
+    val addonMetaList = if (addonMetaArr != null) {
+      buildList {
+        for (i in 0 until addonMetaArr.length()) {
+          val o = addonMetaArr.optJSONObject(i) ?: continue
+          val packId = o.optString("packId", "").trim()
+          if (packId.isEmpty()) continue
+          add(
+            StudioAddonPackEntity(
+              packId = packId,
+              name = o.optString("name", "Add-On Pack"),
+              styleEra = o.optString("styleEra", "Multi-Era"),
+              sourceCategory = o.optString("sourceCategory", "USER_SAF_PACK"),
+              description = o.optString("description", ""),
+              assetCount = o.optInt("assetCount", 0).coerceAtLeast(0),
+              isBuiltInCatalog = o.optBoolean("isBuiltInCatalog", false),
+              rootTreeUri = o.optString("rootTreeUri", ""),
+              manifestJson = o.optString("manifestJson", "[]"),
+              accentHex = o.optString("accentHex", "#A855F7"),
+              updatedAtEpochMs = o.optLong("updatedAtEpochMs", System.currentTimeMillis()),
+            ),
+          )
+        }
+      }
+    } else {
+      emptyList()
+    }
+
+    val customAudioArr = root.optJSONArray("customAudioTracks")
+    val customAudioList = if (customAudioArr != null) {
+      buildList {
+        for (i in 0 until customAudioArr.length()) {
+          val o = customAudioArr.optJSONObject(i) ?: continue
+          val trackId = o.optString("trackId", "").trim()
+          if (trackId.isEmpty()) continue
+          add(
+            LinkedAudioTrackEntity(
+              trackId = trackId,
+              projectId = o.optString("projectId", romId),
+              title = o.optString("title", "Audio Track"),
+              eraTag = o.optString("eraTag", "Local SAF"),
+              contextTag = o.optString("contextTag", "ROUTE_OVERWORLD"),
+              sourceCategory = o.optString("sourceCategory", "USER_SAF_AUDIO"),
+              streamUrlOrUri = o.optString("streamUrlOrUri", ""),
+              sourcePageUrl = o.optString("sourcePageUrl", ""),
+              fallbackDspThemeId = o.optString("fallbackDspThemeId", "prism_title"),
+              addonPackId = o.optString("addonPackId", ""),
+              bpm = o.optInt("bpm", 128).coerceIn(60, 240),
+              accentHex = o.optString("accentHex", "#00F5D4"),
+              notes = o.optString("notes", ""),
+              updatedAtEpochMs = o.optLong("updatedAtEpochMs", System.currentTimeMillis()),
+            ),
+          )
+        }
+      }
+    } else {
+      emptyList()
+    }
+
+    val audioAssignArr = root.optJSONArray("audioAssignments")
+    val audioAssignList = if (audioAssignArr != null) {
+      buildList {
+        for (i in 0 until audioAssignArr.length()) {
+          val o = audioAssignArr.optJSONObject(i) ?: continue
+          val slotKey = o.optString("slotKey", "").trim()
+          val trackId = o.optString("trackId", "").trim()
+          if (slotKey.isEmpty() || trackId.isEmpty()) continue
+          add(
+            ProjectAudioAssignmentEntity(
+              projectId = o.optString("projectId", romId),
+              slotKey = slotKey,
+              trackId = trackId,
+              trackTitle = o.optString("trackTitle", "Assigned Track"),
+              preferredEngineMode = o.optString("preferredEngineMode", "LINKED_OFFICIAL_CUSTOM"),
+              fallbackDspThemeId = o.optString("fallbackDspThemeId", "prism_title"),
+              updatedAtEpochMs = o.optLong("updatedAtEpochMs", System.currentTimeMillis()),
+            ),
+          )
+        }
+      }
+    } else {
+      emptyList()
+    }
+
     PrismRomCartridge(
       schemaVersion = root.optInt("schemaVersion", SCHEMA_VERSION),
       romId = romId,
@@ -687,6 +952,11 @@ object PrismRomPackageEngine {
       heldItemsMap = heldMap,
       completedRegionIds = completedIds,
       sideModeRecord = sideRecord,
+      linkedAssetReferences = linkedRefs,
+      enabledAddonPackIds = enabledAddonIds,
+      addonPackMetadata = addonMetaList,
+      customAudioTracks = customAudioList,
+      audioAssignments = audioAssignList,
       compiledAtEpochMs = root.optLong("compiledAtEpochMs", System.currentTimeMillis()),
     )
   }

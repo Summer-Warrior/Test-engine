@@ -33,6 +33,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -43,9 +44,12 @@ import androidx.compose.ui.unit.dp
 import com.example.data.local.NativePokemonEntity
 import com.example.data.local.StudioItemCatalog
 import com.example.data.local.StudioItemEntity
+import com.example.engine.AudioPlaybackEngineMode
 import com.example.engine.BgmThemeId
 import com.example.engine.CampaignProgressionState
+import com.example.engine.LinkedPokemonAudioCatalog
 import com.example.engine.MasterCanonTemplateCatalog
+import com.example.engine.PokemonCryPlaybackMode
 import com.example.engine.StudioSfxType
 import com.example.engine.TimeOfDayCycle
 import com.example.engine.CanonRegionChapter
@@ -83,6 +87,9 @@ fun GameTestAudioConsoleCard(
   onPlayLeadCry: (NativePokemonEntity) -> Unit,
   onToggleAmbientBed: () -> Unit,
   onPlaySfx: (StudioSfxType) -> Unit,
+  onSetPlaybackEngineMode: (AudioPlaybackEngineMode) -> Unit = {},
+  onSetCryPlaybackMode: (PokemonCryPlaybackMode) -> Unit = {},
+  onOpenFullAudioLibrary: (() -> Unit)? = null,
 ) {
   Card(
     modifier = Modifier
@@ -117,7 +124,11 @@ fun GameTestAudioConsoleCard(
               overflow = TextOverflow.Ellipsis,
             )
             Text(
-              text = "BGM (64-Step): ${audioState.activeBgmTheme.displayName}",
+              text = if (audioState.activeLinkedTrackTitle.isNotBlank()) {
+                "Track: ${audioState.activeLinkedTrackTitle} (${audioState.playbackEngineMode.shortBadge})"
+              } else {
+                "BGM (64-Step): ${audioState.activeBgmTheme.displayName}"
+              },
               style = MaterialTheme.typography.labelMedium,
               color = StudioTextPrimary,
               maxLines = 1,
@@ -125,15 +136,14 @@ fun GameTestAudioConsoleCard(
             )
             Text(
               text = buildString {
-                append(audioState.activeBgmTheme.palette.label)
-                append(" • ${audioState.activeBgmTheme.bpm.toInt()} BPM")
+                append(audioState.activeAudioStatusLabel)
                 if (audioState.bossClimaxActive) append(" • CLIMAX +10% OCTAVE")
                 if (audioState.lowHpUrgencyActive) append(" • LOW-HP PULSE")
               },
               style = MaterialTheme.typography.labelSmall,
               color = when {
                 audioState.lowHpUrgencyActive -> ElectricCrimson
-                audioState.bossClimaxActive -> SuperFxGold
+                audioState.usedOfflineDspFallback || audioState.bossClimaxActive -> SuperFxGold
                 else -> CyberCyan
               },
               fontWeight = if (audioState.lowHpUrgencyActive || audioState.bossClimaxActive) FontWeight.Bold else FontWeight.Normal,
@@ -163,6 +173,45 @@ fun GameTestAudioConsoleCard(
               tint = if (audioState.isMuted) ElectricCrimson else CyberCyan,
             )
           }
+        }
+      }
+
+      // 1-Tap A/B Audio Compare Row (Linked Official/Custom vs Omni-Hardware 44.1kHz DSP)
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        val isLinked = audioState.playbackEngineMode == AudioPlaybackEngineMode.LINKED_OFFICIAL_CUSTOM
+        FilterChip(
+          selected = isLinked,
+          onClick = { onSetPlaybackEngineMode(AudioPlaybackEngineMode.LINKED_OFFICIAL_CUSTOM) },
+          label = { Text("A: Linked Official/Custom", style = MaterialTheme.typography.labelSmall) },
+          colors = FilterChipDefaults.filterChipColors(
+            selectedContainerColor = CyberCyan.copy(alpha = 0.24f),
+            selectedLabelColor = CyberCyan,
+          ),
+          modifier = Modifier.testTag("game_test_audio_ab_linked"),
+        )
+        FilterChip(
+          selected = !isLinked,
+          onClick = { onSetPlaybackEngineMode(AudioPlaybackEngineMode.DSP_OMNI_HARDWARE) },
+          label = { Text("B: Omni-HW 44.1kHz DSP", style = MaterialTheme.typography.labelSmall) },
+          colors = FilterChipDefaults.filterChipColors(
+            selectedContainerColor = SuperFxGold.copy(alpha = 0.24f),
+            selectedLabelColor = SuperFxGold,
+          ),
+          modifier = Modifier.testTag("game_test_audio_ab_dsp"),
+        )
+        if (onOpenFullAudioLibrary != null) {
+          FilterChip(
+            selected = false,
+            onClick = onOpenFullAudioLibrary,
+            label = { Text("Audio Library", style = MaterialTheme.typography.labelSmall, color = VoxelViolet) },
+            modifier = Modifier.testTag("game_test_open_audio_library"),
+          )
         }
       }
 
@@ -248,7 +297,36 @@ fun GameTestAudioConsoleCard(
           onClick = { onPlayLeadCry(leadEntity) },
           modifier = Modifier.testTag("game_test_cry_button"),
         ) {
-          Text("Cry #${leadEntity.dexNumber}", color = CyberCyan)
+          Text("Cry #${leadEntity.dexNumber} (${audioState.cryPlaybackMode.shortLabel})", color = CyberCyan)
+        }
+      }
+
+      // Quick Official Cry A/B Switcher
+      val leadCrySpec = remember(leadEntity.dexNumber) { LinkedPokemonAudioCatalog.resolveOfficialCryUrls(leadEntity.dexNumber) }
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text("Cry A/B:", style = MaterialTheme.typography.labelSmall, color = StudioTextSecondary)
+        PokemonCryPlaybackMode.entries.forEach { mode ->
+          val disabledLegacy = mode == PokemonCryPlaybackMode.OFFICIAL_LEGACY && !leadCrySpec.hasLegacyCry
+          FilterChip(
+            selected = audioState.cryPlaybackMode == mode,
+            enabled = !disabledLegacy,
+            onClick = {
+              onSetCryPlaybackMode(mode)
+              onPlayLeadCry(leadEntity)
+            },
+            label = { Text(mode.shortLabel, style = MaterialTheme.typography.labelSmall) },
+            colors = FilterChipDefaults.filterChipColors(
+              selectedContainerColor = SgbEmerald.copy(alpha = 0.22f),
+              selectedLabelColor = SgbEmerald,
+            ),
+            modifier = Modifier.testTag("game_test_cry_mode_${mode.token.lowercase()}"),
+          )
         }
       }
     }
